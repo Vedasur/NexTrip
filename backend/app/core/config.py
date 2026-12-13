@@ -1,0 +1,61 @@
+"""Application settings via pydantic-settings."""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration loaded from environment variables / .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", "backend/.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # App
+    app_name: str = "NexTrip"
+    log_level: str = "INFO"
+    backend_api_key: SecretStr = SecretStr("changeme")
+
+    # OpenAI / LLM
+    openai_api_key: SecretStr
+    openai_model: str = "gpt-6.1-terra"
+    openai_base_url: str | None = None
+    # None = don't send temperature (use the model's default).
+    openai_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+
+    # Specialist tools
+    tavily_api_key: SecretStr
+    serpapi_api_key: SecretStr
+
+    # Database
+    database_url: str = (
+        "postgresql+asyncpg://nextrip:nextrip@localhost:5432/nextrip"
+    )
+    # Sync DSN for Alembic and LangGraph checkpointer (psycopg)
+    database_url_sync: str = "postgresql://nextrip:nextrip@localhost:5432/nextrip"
+
+    # Flight scout cron
+    flight_scout_cron_hour: int = 6
+    flight_scraper_integration: Literal["none", "brightdata", "searchapi"] = "none"
+    brightdata_zone: str | None = None
+    searchapi_api_key: SecretStr | None = None
+
+    # Langfuse (prompt management + tracing)
+    langfuse_enabled: bool = False
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_prompt_label: str = "production"
+    langfuse_prompt_cache_ttl: int = 60
+
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached Settings instance."""
+    return Settings()

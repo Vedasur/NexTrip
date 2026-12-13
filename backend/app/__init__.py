@@ -1,0 +1,1 @@
+"""NexTrip backend application package."""

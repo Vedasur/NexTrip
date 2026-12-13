@@ -1,0 +1,97 @@
+"""Structured outputs for supervisor routing and specialist briefs."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class CityHighlight(BaseModel):
+    name: str = Field(description="City or area name")
+    advantages: str = Field(description="Why visit this city / area")
+
+
+class AccessibilityInfo(BaseModel):
+    visa: str = Field(description="Visa / entry requirements summary")
+    need_car: bool = Field(description="Whether a rental car is typically needed")
+    public_transport: str = Field(
+        description="Quality and coverage of public transport"
+    )
+    infrastructure_notes: str = Field(
+        default="",
+        description="Other infrastructure notes (airports, roads, accessibility)",
+    )
+
+
+class DestinationBrief(BaseModel):
+    destination: str
+    best_time_to_visit: str
+    low_season: str
+    mean_budget_per_day: str = Field(
+        description="Typical mid-range daily budget with currency"
+    )
+    accessibility: AccessibilityInfo
+    cities: list[CityHighlight] = Field(default_factory=list)
+    recommended_duration_days: str
+    downsides: list[str] = Field(default_factory=list)
+    sources_summary: str = Field(
+        default="",
+        description="Short note on what sources informed this brief",
+    )
+
+
+class PlacePick(BaseModel):
+    name: str
+    place_id: int | str | None = None
+    rating: float | None = None
+    price: float | None = None
+    why: str = ""
+
+
+class StayPlan(BaseModel):
+    destination: str
+    budget_note: str = ""
+    hotels: list[PlacePick] = Field(default_factory=list)
+    restaurants: list[PlacePick] = Field(default_factory=list)
+    summary: str = ""
+
+
+class FlightOption(BaseModel):
+    airline: str
+    price: float
+    stops: int | None = None
+    duration_minutes: int | None = None
+    departure_time: str | None = None
+    arrival_time: str | None = None
+
+
+class FlightWatchSummary(BaseModel):
+    tracked_flight_id: int | None = None
+    origin: str
+    destination: str
+    depart_date: str
+    return_date: str | None = None
+    currency: str = "USD"
+    best_price: float | None = None
+    options: list[FlightOption] = Field(default_factory=list)
+    note: str = ""
+
+
+class RouterDecision(BaseModel):
+    """Supervisor routing decision."""
+
+    next_agent: Literal["advisor", "planner", "flight_scout", "finish"]
+    reasoning: str = Field(
+        description=(
+            "Task brief for the specialist when routing to advisor/planner/"
+            "flight_scout; reply brief for the responder when finishing."
+        )
+    )
+    origin: str | None = None
+    destination: str | None = None
+    depart_date: str | None = None
+    return_date: str | None = None
+    travelers: int | None = None
+    budget_total: float | None = None
+    currency: str | None = None

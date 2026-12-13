@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: nextrip
+      POSTGRES_PASSWORD: nextrip
+      POSTGRES_DB: nextrip
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nextrip -d nextrip"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://nextrip:nextrip@postgres:5432/nextrip
+      DATABASE_URL_SYNC: postgresql://nextrip:nextrip@postgres:5432/nextrip
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "app.entrypoint", "api"]
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://nextrip:nextrip@postgres:5432/nextrip
+      DATABASE_URL_SYNC: postgresql://nextrip:nextrip@postgres:5432/nextrip
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: ["python", "-m", "app.entrypoint", "scheduler"]
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    ports:
+      - "3000:8080"
+    environment:
+      ENABLE_OPENAI_API: "true"
+      OPENAI_API_BASE_URLS: http://backend:8000/v1
+      OPENAI_API_KEYS: ${BACKEND_API_KEY:-local-dev}
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_FORWARD_USER_INFO_HEADERS: "true"
+      WEBUI_AUTH: "false"
+    volumes:
+      - open_webui_data:/app/backend/data
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  open_webui_data:

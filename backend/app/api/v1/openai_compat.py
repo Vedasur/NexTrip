@@ -1,0 +1,412 @@
+"""OpenAI-compatible /v1 endpoints for Open WebUI."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+from fastapi import APIRouter, Header, Request
+from fastapi.responses import StreamingResponse
+from langchain_core.messages import AIMessage, HumanMessage
+from loguru import logger
+
+from app.api.deps import get_compiled_graph
+from app.api.v1.schemas import (
+    ChatCompletionChoice,
+    ChatCompletionRequest,
+    ChatCompletionResponse,
+    ChatMessage,
+    ModelCard,
+    ModelList,
+)
+from app.core.observability import get_langfuse_handler
+
+router = APIRouter(tags=["openai-compat"])
+
+NEXTRIP_MODEL_ID = "nextrip"
+
+_NODE_PROGRESS: dict[str, str] = {
+    "supervisor": "Understanding your request…",
+    "advisor": "Researching the destination…",
+    "planner": "Looking for hotels and restaurants…",
+    "flight_scout": "Searching flights…",
+    "responder": "Writing your reply…",
+}
+
+
+def _message_text(content: str | list[Any] | None) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+            elif isinstance(block, str):
+                parts.append(block)
+        return "".join(parts)
+    return str(content)
+
+
+def _latest_user_message(messages: list[ChatMessage]) -> str:
+    for message in reversed(messages):
+        if message.role == "user":
+            return _message_text(message.content)
+    return ""
+
+
+def _first_user_message(messages: list[ChatMessage]) -> str:
+    for message in messages:
+        if message.role == "user":
+            return _message_text(message.content)
+    return ""
+
+
+def resolve_thread_id(
+    *,
+    x_chat_id: str | None,
+    chat_id: str | None,
+    messages: list[ChatMessage],
+) -> str:
+    """Resolve a stable LangGraph thread id for the conversation."""
+    if x_chat_id:
+        return x_chat_id
+    if chat_id:
+        return chat_id
+    seed = _first_user_message(messages) or "nextrip"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+
+
+def _build_run_config(
+    *,
+    thread_id: str,
+    user_id: str | None,
+) -> dict[str, Any]:
+    """LangGraph config with optional Langfuse CallbackHandler + session metadata."""
+    handler = get_langfuse_handler()
+    metadata: dict[str, Any] = {
+        "langfuse_session_id": thread_id,
+        "langfuse_tags": ["nextrip", "open-webui"],
+    }
+    if user_id:
+        metadata["langfuse_user_id"] = user_id
+
+    config: dict[str, Any] = {
+        "configurable": {"thread_id": thread_id},
+        "metadata": metadata,
+        "run_name": "nextrip-turn",
+    }
+    if handler is not None:
+        config["callbacks"] = [handler]
+    return config
+
+
+def _assistant_text_from_result(result: dict[str, Any]) -> str:
+    messages = result.get("messages") or []
+    for message in reversed(messages):
+        if isinstance(message, AIMessage) and message.content:
+            return _message_text(message.content)
+    return "I couldn't produce a response."
+
+
+def _tool_input_summary(name: str, tool_input: Any) -> str:
+    """Human-readable one-liner for a tool call."""
+    if not isinstance(tool_input, dict):
+        text = str(tool_input).strip()
+        return text[:120] if text else name
+
+    if name == "destination_web_research":
+        query = (
+            tool_input.get("query")
+            or tool_input.get("input")
+            or next(iter(tool_input.values()), "")
+        )
+        return f"Searching the web: {str(query)[:100]}"
+
+    if name == "search_hotels":
+        query = tool_input.get("query", "")
+        budget = tool_input.get("budget_per_night")
+        budget_bit = f", budget ≤ {budget}/night" if budget is not None else ""
+        return f"Searching hotels: {query}{budget_bit}"
+
+    if name == "search_restaurants":
+        query = tool_input.get("query", "")
+        budget = tool_input.get("budget_per_person")
+        budget_bit = f", budget ≤ {budget}/person" if budget is not None else ""
+        return f"Searching restaurants: {query}{budget_bit}"
+
+    if name == "scout_flights":
+        origin = tool_input.get("origin", "?")
+        destination = tool_input.get("destination", "?")
+        depart = tool_input.get("depart_date", "?")
+        ret = tool_input.get("return_date")
+        route = f"{origin} → {destination} on {depart}"
+        if ret:
+            route += f", return {ret}"
+        return f"Searching flights: {route}"
+
+    return f"Running {name}…"
+
+
+def _tool_output_summary(name: str, output: Any) -> str:
+    """Human-readable one-liner for a tool result."""
+    data = output
+    if hasattr(output, "content"):
+        data = output.content
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except json.JSONDecodeError:
+            return f"{name} finished."
+
+    if isinstance(data, dict) and data.get("error"):
+        return f"Search failed: {str(data['error'])[:100]}"
+
+    if name == "destination_web_research":
+        if isinstance(data, list):
+            return f"Got {len(data)} web results"
+        if isinstance(data, dict):
+            results = data.get("results") or data.get("organic_results")
+            if isinstance(results, list):
+                return f"Got {len(results)} web results"
+        return "Web research finished"
+
+    if name in {"search_hotels", "search_restaurants"}:
+        kind = "hotels" if name == "search_hotels" else "restaurants"
+        if isinstance(data, list):
+            return f"Found {len(data)} {kind}"
+        return f"{kind.capitalize()} search finished"
+
+    if name == "scout_flights" and isinstance(data, dict):
+        options = data.get("options") or []
+        best = data.get("best_price")
+        currency = data.get("currency") or ""
+        tracked = data.get("tracked_flight_id")
+        parts: list[str] = []
+        if best is not None:
+            parts.append(f"Best fare {best} {currency}".strip())
+        elif isinstance(options, list):
+            parts.append(f"Found {len(options)} flight options")
+        if tracked:
+            parts.append("tracking enabled")
+        return ", ".join(parts) if parts else "Flight search finished"
+
+    return f"{name} finished"
+
+
+def _progress_line(event: dict[str, Any]) -> str | None:
+    """Map a LangGraph astream_events event to a think-block progress line."""
+    kind = event.get("event")
+    name = event.get("name") or ""
+    metadata = event.get("metadata") or {}
+
+    if kind == "on_chain_start":
+        # Only emit for the LangGraph node itself, not nested runnables.
+        if name and name == metadata.get("langgraph_node"):
+            return _NODE_PROGRESS.get(name)
+        return None
+
+    if kind == "on_tool_start":
+        tool_input = (event.get("data") or {}).get("input")
+        return _tool_input_summary(name, tool_input)
+
+    if kind == "on_tool_end":
+        tool_output = (event.get("data") or {}).get("output")
+        return _tool_output_summary(name, tool_output)
+
+    return None
+
+
+def _token_text(chunk: Any) -> str:
+    """Extract text from an on_chat_model_stream chunk."""
+    if chunk is None:
+        return ""
+    content = getattr(chunk, "content", None)
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+            elif isinstance(block, str):
+                parts.append(block)
+        return "".join(parts)
+    return ""
+
+
+@router.get("/models", response_model=ModelList)
+async def list_models() -> ModelList:
+    """Advertise the NexTrip agent as an OpenAI model."""
+    return ModelList(data=[ModelCard(id=NEXTRIP_MODEL_ID)])
+
+
+@router.post("/chat/completions")
+async def chat_completions(
+    body: ChatCompletionRequest,
+    request: Request,
+    x_chat_id: str | None = Header(default=None, alias="x-chat-id"),
+    x_openwebui_user_id: str | None = Header(
+        default=None, alias="X-OpenWebUI-User-Id"
+    ),
+):
+    """Run one NexTrip turn; stream SSE when stream=true."""
+    graph = get_compiled_graph(request)
+    user_text = _latest_user_message(body.messages)
+    if not user_text:
+        user_text = "Hello"
+
+    thread_id = resolve_thread_id(
+        x_chat_id=x_chat_id,
+        chat_id=body.chat_id,
+        messages=body.messages,
+    )
+    config = _build_run_config(
+        thread_id=thread_id,
+        user_id=x_openwebui_user_id,
+    )
+    completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
+
+    logger.info(
+        "chat.completions thread_id={} stream={} chars={} user_id={}",
+        thread_id,
+        body.stream,
+        len(user_text),
+        x_openwebui_user_id,
+    )
+
+    if body.stream:
+        return StreamingResponse(
+            _stream_completion(
+                graph=graph,
+                user_text=user_text,
+                config=config,
+                completion_id=completion_id,
+                created=created,
+                model=body.model or NEXTRIP_MODEL_ID,
+            ),
+            media_type="text/event-stream",
+        )
+
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage(content=user_text)]},
+        config=config,
+    )
+    text = _assistant_text_from_result(result)
+    return ChatCompletionResponse(
+        id=completion_id,
+        created=created,
+        model=body.model or NEXTRIP_MODEL_ID,
+        choices=[
+            ChatCompletionChoice(
+                message=ChatMessage(role="assistant", content=text),
+                finish_reason="stop",
+            )
+        ],
+    )
+
+
+async def _stream_completion(
+    *,
+    graph: Any,
+    user_text: str,
+    config: dict[str, Any],
+    completion_id: str,
+    created: int,
+    model: str,
+) -> AsyncIterator[str]:
+    """Stream think-block progress, then token-by-token final reply."""
+
+    def _chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str:
+        payload = {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+        return f"data: {json.dumps(payload)}\n\n"
+
+    yield _chunk({"role": "assistant", "content": ""})
+    yield _chunk({"content": "<think>\n"})
+
+    think_open = True
+    saw_responder_tokens = False
+    seen_node_starts: set[str] = set()
+
+    try:
+        async for event in graph.astream_events(
+            {"messages": [HumanMessage(content=user_text)]},
+            config=config,
+            version="v2",
+        ):
+            kind = event.get("event")
+            tags = event.get("tags") or []
+
+            if kind == "on_chat_model_stream" and "nextrip_responder" in tags:
+                token = _token_text((event.get("data") or {}).get("chunk"))
+                if not token:
+                    continue
+                if think_open:
+                    yield _chunk({"content": "\n</think>\n\n"})
+                    think_open = False
+                saw_responder_tokens = True
+                yield _chunk({"content": token})
+                continue
+
+            line = _progress_line(event)
+            if not line or not think_open:
+                continue
+
+            # Deduplicate node-start progress (nested starts can repeat).
+            if kind == "on_chain_start":
+                node = event.get("name") or ""
+                if node in seen_node_starts:
+                    continue
+                seen_node_starts.add(node)
+
+            yield _chunk({"content": f"- {line}\n"})
+
+        if not saw_responder_tokens:
+            # Supervisor error path (or other END without responder): close
+            # the think block and emit the last assistant message from state.
+            if think_open:
+                yield _chunk({"content": "\n</think>\n\n"})
+                think_open = False
+            text = ""
+            try:
+                snapshot = await graph.aget_state(config)
+                values = snapshot.values if snapshot else {}
+                text = _assistant_text_from_result(values or {})
+            except Exception:
+                logger.exception("Failed to read graph state after stream")
+            if not text:
+                text = "I couldn't produce a response."
+            yield _chunk({"content": text})
+
+    except Exception:
+        logger.exception("Streaming graph invoke failed")
+        if think_open:
+            yield _chunk({"content": "\n</think>\n\n"})
+            think_open = False
+        yield _chunk(
+            {"content": "Sorry, something went wrong while planning your trip."}
+        )
+
+    yield _chunk({}, finish_reason="stop")
+    yield "data: [DONE]\n\n"
