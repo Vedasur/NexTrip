@@ -36,6 +36,9 @@ Rules:
 2. If the user only greets or asks a general question you can answer from
    existing state (advisor_brief / stay_plan / flight_watch), choose finish
    and write a clear reply brief in reasoning.
+   Exception: if the relevant brief is empty (e.g. stay_plan has no hotels or
+   restaurants, flight_watch has no options) or the user repeats or refines a
+   search request, delegate to that specialist again instead of finishing.
 3. Extract/update origin, destination, dates, travelers, budget, currency
    whenever the user provides them.
 4. Never invent live prices, visas, or hotel ratings — delegate instead.
@@ -80,6 +83,10 @@ the user's budget. Always:
 - Pass budget_per_night / budget_per_person when a budget is known
 - Prefer higher ratings after the budget filter
 - Return a concise StayPlan with top hotels and restaurants and a short summary
+- If a search returns no results twice in a row, stop searching and say in the
+  summary that no matching options were found
+- A null price means live pricing was unavailable: keep the place, but say its
+  price could not be checked against the budget
 
 Do not invent ratings or prices — only use tool results.
 """

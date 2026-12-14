@@ -1,5 +1,125 @@
 # DEVELOPMENT
 
+## [2026-12-14 22:55] - FEATURE
+
+### Changes
+- Discord bot now calls `/v1/chat/completions` with `stream: true` and consumes SSE progress + answer tokens.
+- Posts a live status message (“Working on it…” + recent agent/tool steps), then streams the final reply into message(s) with throttled edits.
+- On success, status becomes “Done in Ns”; on failure before any answer, status is replaced with the apology; mid-answer failures append an interrupted note.
+- New setting `DISCORD_STREAM_EDIT_INTERVAL` (default `1.5`) caps Discord message edit rate.
+
+### Files Modified
+- `backend/app/channels/discord_bot.py`
+- `backend/app/core/config.py`
+- `.env.example`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+A Discord turn could sit on a silent typing indicator for ~1–2 minutes while the multi-agent graph ran. Streaming the existing gateway think-block progress and responder tokens improves perceived latency without changing agent latency.
+
+### Breaking Changes
+None.
+
+### Next Steps
+- Optionally lower reasoning effort / use a faster model for supervisor + responder to cut wall-clock time.
+- Optionally skip the post-specialist supervisor hop when only one specialist ran.
+
+## [2026-12-14 22:37] - FEATURE
+
+### Changes
+- Shared `/v1` gateway now serves both Open WebUI and Discord: bearer auth on `/v1`, generic `x-chat-id` / `x-user-id` / `x-source` headers, and Langfuse tags of `nextrip` + channel source.
+- New Discord channel adapter (`discord.py`) that forwards mentions and DMs to `POST /v1/chat/completions`, opens a Discord thread on channel mentions, uses the thread/DM id as the LangGraph `thread_id`, and serializes concurrent turns per chat with an asyncio lock.
+- New `discord-bot` Compose service + `nextrip-discord` / `python -m app.entrypoint discord` entrypoint (exits cleanly when `DISCORD_ENABLED=false`).
+- Added `discord.py` dependency via uv.
+
+### Files Modified
+- `backend/app/core/config.py`
+- `backend/app/api/deps.py`
+- `backend/app/api/v1/openai_compat.py`
+- `backend/app/channels/__init__.py` (new)
+- `backend/app/channels/discord_bot.py` (new)
+- `backend/app/entrypoint.py`
+- `docker-compose.yml`
+- `pyproject.toml` / `uv.lock`
+- `.env.example`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Keep one OpenAI-compatible gateway as the single entry into the LangGraph agent so Open WebUI and Discord share conversation memory and auth without a second brain.
+
+### Breaking Changes
+`/v1/models` and `/v1/chat/completions` now require `Authorization: Bearer <BACKEND_API_KEY>`. Open WebUI already sends `OPENAI_API_KEYS` from `BACKEND_API_KEY`, so existing Compose setups keep working if that env var is set.
+
+### Next Steps
+- Restrict Discord replies to a configured user allowlist if the bot is invited to a public server.
+
+## [2026-12-14 22:35] - BUGFIX
+
+### Changes
+- TripAdvisor place details (`tripadvisor_place`) are fetched in parallel with a 25 s timeout instead of sequentially with 60 s. SerpApi's place engine was taking ~100 s and returning 503, so a hotel search could block for minutes.
+- When place details fail, the hotel/restaurant is kept using its search-result data (title, rating, reviews) with `price: null`, instead of being dropped.
+- SerpApi HTTP errors are raised as a sanitized `RuntimeError` (engine + status code). httpx's own error message embeds the request URL, which contains `api_key`, so it could leak into logs or tool messages sent to the LLM.
+- Planner fallback prompt: treat a null price as "pricing unavailable" and say so.
+
+### Files Modified
+- `backend/app/tools/tripadvisor.py`
+- `backend/app/agents/prompts.py`
+
+### Rationale
+`httpx.ReadTimeout` on place details during "hotels in Lisbon under 120 EUR"; with sequential 60 s calls the planner stalled and lost every hotel whose details failed.
+
+### Breaking Changes
+None. Hotels may now be returned with `price: null` when SerpApi place details are unavailable, so the budget filter can't exclude them.
+
+### Next Steps
+- Add the null-price rule to the `nextrip-planner` prompt in Langfuse.
+- If `tripadvisor_place` stays unreliable, consider SerpApi `google_hotels` for nightly prices.
+
+## [2026-12-14 22:25] - BUGFIX
+
+### Changes
+- `/v1/chat/completions` now reads Open WebUI's `X-OpenWebUI-Chat-Id` header for the LangGraph thread id. Previously only `x-chat-id` was read, so every Open WebUI chat fell back to a hash of the first user message — two chats starting with the same text (even from different users) shared one checkpoint.
+- Hash fallback now includes the user id.
+- Supervisor fallback prompt: re-delegate to a specialist when its brief is empty or the user repeats/refines a search, instead of finishing from stale state.
+
+### Files Modified
+- `backend/app/api/v1/openai_compat.py`
+- `backend/app/agents/prompts.py`
+- `README.md`
+
+### Rationale
+After the TripAdvisor parsing fix, re-asking "Find me well-rated hotels in Lisbon under 120 EUR per night" in a new chat loaded the old checkpoint with an empty `stay_plan`, and the supervisor answered "no results" without calling the planner.
+
+### Breaking Changes
+Existing conversations that relied on the first-message hash get a new thread id (they start with fresh memory).
+
+### Next Steps
+- Add the same "re-delegate when the brief is empty" exception to the `nextrip-supervisor` prompt in Langfuse.
+
+## [2026-12-14 22:21] - BUGFIX
+
+### Changes
+- `search_hotels` / `search_restaurants` always returned 0 results: SerpApi's `tripadvisor` engine returns hits under `places` (with `title`), but the tool read `locations` / `organic_results`. Now parses `places`.
+- Skip hits whose `place_type` doesn't match the category (`ACCOMMODATION` for hotels, `EATERY` for restaurants) so city/attraction entries don't consume `tripadvisor_place` lookups.
+- Log SerpApi `error` responses (bad key, no credits) instead of silently returning an empty list.
+- Planner fallback prompt: stop after two consecutive empty searches instead of retrying with reworded queries (each retry costs a SerpApi credit).
+
+### Files Modified
+- `backend/app/tools/tripadvisor.py`
+- `backend/app/agents/prompts.py`
+
+### Rationale
+The planner looped five times on "Lisbon hotels" with "Found 0 hotels" each time, wasting credits and returning no stay plan.
+
+### Breaking Changes
+None.
+
+### Next Steps
+- Add the "stop after two empty searches" rule to the `nextrip-planner` prompt in Langfuse.
+- Budget filter compares TripAdvisor offer prices without currency conversion; revisit if results stay thin.
+
 ## [2026-12-13 16:18] - FEATURE
 
 ### Changes

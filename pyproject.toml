@@ -27,11 +27,13 @@ dependencies = [
     "greenlet",
     "python-dotenv",
     "langfuse>=5.3.0",
+    "discord-py>=2.7.1",
 ]
 
 [project.scripts]
 nextrip-api = "app.entrypoint:run_api"
 nextrip-scheduler = "app.entrypoint:run_scheduler"
+nextrip-discord = "app.entrypoint:run_discord"
 
 [build-system]
 requires = ["hatchling"]

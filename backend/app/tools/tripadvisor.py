@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
 import httpx
@@ -12,16 +13,23 @@ from app.core.config import get_settings
 
 SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
 
+_PLACE_TYPES = {"hotels": "ACCOMMODATION", "restaurants": "EATERY"}
+_DETAILS_TIMEOUT_SECONDS = 25.0
 
-def _serpapi_get(params: dict[str, Any]) -> dict[str, Any]:
+
+def _serpapi_get(params: dict[str, Any], timeout: float = 60.0) -> dict[str, Any]:
     settings = get_settings()
     payload = {
         **params,
         "api_key": settings.serpapi_api_key.get_secret_value(),
     }
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=timeout) as client:
         response = client.get(SERPAPI_ENDPOINT, params=payload)
-        response.raise_for_status()
+        if response.is_error:
+            # httpx error messages embed the request URL, which carries api_key.
+            raise RuntimeError(
+                f"SerpApi {params.get('engine')} returned HTTP {response.status_code}"
+            )
         return response.json()
 
 
@@ -39,19 +47,29 @@ def _search_places(
             "limit": limit,
         }
     )
-    locations = data.get("locations") or data.get("organic_results") or []
+    if data.get("error"):
+        logger.warning(
+            "SerpApi TripAdvisor search failed query={!r}: {}", query, data["error"]
+        )
+        return []
+
+    places = data.get("places") or []
+    expected_type = _PLACE_TYPES[category]
     results: list[dict[str, Any]] = []
-    for item in locations:
-        place_id = item.get("place_id") or item.get("location_id")
+    for item in places:
+        place_id = item.get("place_id")
         if place_id is None:
+            continue
+        place_type = item.get("place_type")
+        if place_type is not None and place_type != expected_type:
             continue
         results.append(
             {
                 "place_id": place_id,
-                "name": item.get("name") or item.get("title"),
+                "name": item.get("title"),
                 "rating": item.get("rating"),
-                "reviews": item.get("reviews") or item.get("reviews_count"),
-                "location": item.get("location") or item.get("address"),
+                "reviews": item.get("reviews"),
+                "location": item.get("location"),
                 "description": item.get("description"),
                 "category": category,
             }
@@ -64,9 +82,23 @@ def _place_details(place_id: int | str) -> dict[str, Any]:
         {
             "engine": "tripadvisor_place",
             "place_id": place_id,
-        }
+        },
+        timeout=_DETAILS_TIMEOUT_SECONDS,
     )
     return data.get("place_result") or data
+
+
+def _safe_place_details(place_id: int | str) -> dict[str, Any]:
+    """Fetch place details; on failure return {} so the search hit is still usable."""
+    try:
+        return _place_details(place_id)
+    except httpx.TimeoutException:
+        logger.warning("TripAdvisor place details timed out place_id={}", place_id)
+    except RuntimeError as exc:
+        logger.warning("TripAdvisor place details failed place_id={}: {}", place_id, exc)
+    except Exception:
+        logger.exception("Failed to fetch TripAdvisor place_id={}", place_id)
+    return {}
 
 
 def _cheapest_offer_price(place: dict[str, Any]) -> float | None:
@@ -89,16 +121,16 @@ def _rank_and_filter(
     budget_per_night: float | None,
     top_n: int,
 ) -> list[dict[str, Any]]:
-    enriched: list[dict[str, Any]] = []
-    for candidate in candidates:
-        try:
-            details = _place_details(candidate["place_id"])
-        except Exception:
-            logger.exception(
-                "Failed to fetch TripAdvisor place_id={}", candidate["place_id"]
-            )
-            continue
+    if not candidates:
+        return []
 
+    with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+        all_details = list(
+            pool.map(_safe_place_details, [c["place_id"] for c in candidates])
+        )
+
+    enriched: list[dict[str, Any]] = []
+    for candidate, details in zip(candidates, all_details):
         price = _cheapest_offer_price(details)
         if budget_per_night is not None and price is not None and price > budget_per_night:
             continue

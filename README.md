@@ -6,7 +6,7 @@ LangGraph trip planner and advisor. A supervisor orchestrator talks to the user,
 2. **Vacation Planner** — hotels & restaurants via [SerpApi TripAdvisor](https://serpapi.com/tripadvisor-search-api) (budget filter, rating rank)
 3. **Flight Scout** — live options via [`fast-flights`](https://flights.aweird.me/) (Google Flights scraper), plus a Postgres watchlist and daily price snapshots for analytics
 
-Chat UI is **[Open WebUI](https://github.com/open-webui/open-webui)** connected to an OpenAI-compatible `/v1` API on the FastAPI backend.
+Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend: **[Open WebUI](https://github.com/open-webui/open-webui)** and an optional **Discord** bot (mentions + DMs).
 
 ## Tech stack
 
@@ -25,6 +25,7 @@ Chat UI is **[Open WebUI](https://github.com/open-webui/open-webui)** connected 
 | Observability | Langfuse Cloud (prompt management + tracing) |
 | Packaging | uv + Docker Compose |
 | Chat UI | Open WebUI |
+| Discord | discord.py adapter → `/v1` gateway |
 
 ## Project structure
 
@@ -32,25 +33,25 @@ Chat UI is **[Open WebUI](https://github.com/open-webui/open-webui)** connected 
 backend/
   app/
     main.py                 # FastAPI app + lifespan / checkpointer
-    entrypoint.py           # migrate + api|scheduler entry
+    entrypoint.py           # migrate + api|scheduler|discord entry
     core/                   # settings, logging, Langfuse observability
     agents/                 # supervisor graph + specialists + prompts.py
+    channels/               # Discord adapter (HTTP client → /v1)
     tools/                  # Tavily, TripAdvisor, fast-flights
-    api/v1/                 # OpenAI-compat + flight history APIs
+    api/v1/                 # OpenAI-compat gateway + flight history APIs
     db/                     # models, async engine
     services/               # daily price tracker
     worker/                 # APScheduler process
   alembic/                  # migrations
   Dockerfile
-docker-compose.yml          # postgres, backend, scheduler, open-webui
+docker-compose.yml          # postgres, backend, scheduler, open-webui, discord-bot
 agent_prompts.md            # production system prompts to paste into Langfuse
 pyproject.toml
 uv.lock
 .env.example
 ```
 
-There is no Streamlit `/frontend` — Open WebUI is the frontend (compose service on port 3000).
-
+There is no Streamlit `/frontend` — Open WebUI (port 3000) and the optional Discord bot are the chat frontends.
 ## Setup (uv)
 
 ```bash
@@ -75,6 +76,14 @@ Scheduler only:
 uv run nextrip-scheduler
 ```
 
+Discord bot only (backend must be reachable at `GATEWAY_BASE_URL`):
+
+```bash
+# requires DISCORD_ENABLED=true and DISCORD_BOT_TOKEN in .env
+uv run nextrip-discord
+# or: uv run python -m app.entrypoint discord
+```
+
 ## Environment variables
 
 See [`.env.example`](.env.example). Important keys:
@@ -89,7 +98,15 @@ See [`.env.example`](.env.example). Important keys:
 | `SERPAPI_API_KEY` | TripAdvisor hotel/restaurant search |
 | `DATABASE_URL` | Async SQLAlchemy DSN (`postgresql+asyncpg://…`) |
 | `DATABASE_URL_SYNC` | Sync DSN for Alembic + LangGraph checkpointer |
-| `BACKEND_API_KEY` | Key Open WebUI sends to `/v1` |
+| `BACKEND_API_KEY` | Bearer key required by `/v1` (Open WebUI + Discord) |
+| `GATEWAY_BASE_URL` | Base URL the Discord bot uses for `/v1` (default `http://backend:8000`) |
+| `DISCORD_ENABLED` | `true` to run the Discord adapter |
+| `DISCORD_BOT_TOKEN` | Discord bot token |
+| `DISCORD_ALLOWED_GUILD_IDS` | Optional comma-separated guild allowlist (empty = all) |
+| `DISCORD_ALLOWED_CHANNEL_IDS` | Optional comma-separated channel allowlist (empty = all) |
+| `DISCORD_REPLY_IN_THREADS` | Open a thread on channel mentions (default `true`) |
+| `DISCORD_REQUEST_TIMEOUT` | HTTP timeout seconds for `/v1` calls (default `600`) |
+| `DISCORD_STREAM_EDIT_INTERVAL` | Min seconds between Discord message edits while streaming (default `1.5`) |
 | `FLIGHT_SCOUT_CRON_HOUR` | Daily scout hour (UTC, default `6`) |
 | `FLIGHT_SCRAPER_INTEGRATION` | `none` \| `brightdata` \| `searchapi` |
 | `BRIGHTDATA_ZONE` / `SEARCHAPI_API_KEY` | Optional scraper integrations |
@@ -110,8 +127,9 @@ Services:
 
 | Service | URL / role |
 | --- | --- |
-| `backend` | http://localhost:8000 — agent API + OpenAI-compat `/v1` |
+| `backend` | http://localhost:8000 — agent API + OpenAI-compat `/v1` gateway |
 | `open-webui` | http://localhost:3000 — chat UI |
+| `discord-bot` | Discord mentions/DMs → `/v1` (no-op exit if `DISCORD_ENABLED=false`) |
 | `scheduler` | daily flight price scout |
 | `postgres` | localhost:5432 |
 
@@ -119,11 +137,19 @@ Open WebUI is pre-wired with:
 
 - `OPENAI_API_BASE_URLS=http://backend:8000/v1`
 - `OPENAI_API_KEYS` from `BACKEND_API_KEY`
-- `ENABLE_FORWARD_USER_INFO_HEADERS=true` (forwards `X-OpenWebUI-User-Id` for Langfuse user attribution)
+- `ENABLE_FORWARD_USER_INFO_HEADERS=true` (forwards `X-OpenWebUI-User-Id` for Langfuse user attribution and `X-OpenWebUI-Chat-Id` so each chat gets its own memory thread)
 - Ollama disabled
 
 Select the **`nextrip`** model in Open WebUI and chat. If the model list is empty after first boot (PersistentConfig), add the connection under **Admin → Settings → Connections** with base URL `http://backend:8000/v1`.
 
+### Discord bot setup
+
+1. Create an application at [Discord Developer Portal](https://discord.com/developers/applications) → Bot → copy the token into `DISCORD_BOT_TOKEN`.
+2. Enable the privileged **Message Content Intent** under Bot → Privileged Gateway Intents.
+3. Invite the bot with scope `bot` and permissions: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read Message History.
+4. In `.env` set `DISCORD_ENABLED=true` and restart `discord-bot` (`docker compose up -d discord-bot`).
+
+Usage: mention the bot in a channel (it opens a thread and keeps that conversation as one LangGraph thread), continue chatting in the thread without mentioning, or DM the bot. While the agents work, the bot edits a status message with live progress, then streams the final answer.
 ## Langfuse (prompts + tracing)
 
 NexTrip loads the four agent system prompts from [Langfuse Cloud](https://cloud.langfuse.com) and traces every graph turn (supervisor, specialists, tools, LLM calls) into one Langfuse **session** per Open WebUI chat (`langfuse_session_id` = thread id).
@@ -159,11 +185,13 @@ In Langfuse, variables use double braces (`{{var}}`). Do not use single `{...}` 
 
 ### What a trace looks like
 
-Each `POST /v1/chat/completions` creates a run named `nextrip-turn` with tags `nextrip`, `open-webui`. Nested spans cover the supervisor routing call and any specialist ReAct loops (LLM + tools). Sessions group by chat thread; user id comes from `X-OpenWebUI-User-Id` when Open WebUI forwards user info headers.
+Each `POST /v1/chat/completions` creates a run named `nextrip-turn` with tags `nextrip` plus the channel (`open-webui` or `discord` from `x-source`). Nested spans cover the supervisor routing call and any specialist ReAct loops (LLM + tools). Sessions group by chat thread; user id comes from `x-user-id` / `X-OpenWebUI-User-Id`.
 
 ## API endpoints
 
-### OpenAI-compatible (Open WebUI)
+### OpenAI-compatible gateway (Open WebUI + Discord)
+
+All `/v1` routes require `Authorization: Bearer <BACKEND_API_KEY>`.
 
 - `GET /v1/models` — advertises model id `nextrip`
 - `POST /v1/chat/completions` — runs the supervisor graph (supports `stream: true`)
@@ -172,8 +200,9 @@ When `stream: true`, the backend streams OpenAI-style SSE via LangGraph `astream
 1. A collapsible `<think>…</think>` block with live progress (which agent is running, tool queries, short result summaries). Open WebUI renders this as a reasoning section.
 2. The final answer token-by-token from the **responder** node (plain text, not structured JSON).
 
-Thread / memory: prefers `x-chat-id` header, then body `chat_id`, then a hash of the first user message. State is checkpointed in Postgres when available.
+The Discord bot calls the same endpoint with `stream: true`. It posts a live status message (agent/tool progress from the think block), then streams the final answer into follow-up message(s) with throttled edits (`DISCORD_STREAM_EDIT_INTERVAL`).
 
+Thread / memory: prefers `x-chat-id` or `X-OpenWebUI-Chat-Id`, then body `chat_id`, then a hash of the user id + first user message. Discord sends the Discord thread/DM channel id as `x-chat-id`. Optional `x-user-id` / `x-source` headers label the Langfuse session. State is checkpointed in Postgres when available.
 ### Health & flights
 
 - `GET /health`

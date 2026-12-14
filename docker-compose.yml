@@ -63,6 +63,19 @@ services:
     depends_on:
       - backend
 
+  discord-bot:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file:
+      - .env
+    environment:
+      GATEWAY_BASE_URL: http://backend:8000
+    depends_on:
+      - backend
+    command: ["python", "-m", "app.entrypoint", "discord"]
+    restart: on-failure
+
 volumes:
   postgres_data:
   open_webui_data:

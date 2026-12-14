@@ -9,12 +9,12 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
 from loguru import logger
 
-from app.api.deps import get_compiled_graph
+from app.api.deps import get_compiled_graph, require_backend_api_key
 from app.api.v1.schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -25,7 +25,10 @@ from app.api.v1.schemas import (
 )
 from app.core.observability import get_langfuse_handler
 
-router = APIRouter(tags=["openai-compat"])
+router = APIRouter(
+    tags=["openai-compat"],
+    dependencies=[Depends(require_backend_api_key)],
+)
 
 NEXTRIP_MODEL_ID = "nextrip"
 
@@ -73,13 +76,14 @@ def resolve_thread_id(
     x_chat_id: str | None,
     chat_id: str | None,
     messages: list[ChatMessage],
+    user_id: str | None = None,
 ) -> str:
     """Resolve a stable LangGraph thread id for the conversation."""
     if x_chat_id:
         return x_chat_id
     if chat_id:
         return chat_id
-    seed = _first_user_message(messages) or "nextrip"
+    seed = f"{user_id or ''}:{_first_user_message(messages) or 'nextrip'}"
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
 
 
@@ -87,12 +91,14 @@ def _build_run_config(
     *,
     thread_id: str,
     user_id: str | None,
+    source: str = "open-webui",
 ) -> dict[str, Any]:
     """LangGraph config with optional Langfuse CallbackHandler + session metadata."""
     handler = get_langfuse_handler()
+    channel = (source or "unknown").strip().lower() or "unknown"
     metadata: dict[str, Any] = {
         "langfuse_session_id": thread_id,
-        "langfuse_tags": ["nextrip", "open-webui"],
+        "langfuse_tags": ["nextrip", channel],
     }
     if user_id:
         metadata["langfuse_user_id"] = user_id
@@ -254,6 +260,11 @@ async def chat_completions(
     body: ChatCompletionRequest,
     request: Request,
     x_chat_id: str | None = Header(default=None, alias="x-chat-id"),
+    x_user_id: str | None = Header(default=None, alias="x-user-id"),
+    x_source: str | None = Header(default=None, alias="x-source"),
+    x_openwebui_chat_id: str | None = Header(
+        default=None, alias="X-OpenWebUI-Chat-Id"
+    ),
     x_openwebui_user_id: str | None = Header(
         default=None, alias="X-OpenWebUI-User-Id"
     ),
@@ -264,24 +275,29 @@ async def chat_completions(
     if not user_text:
         user_text = "Hello"
 
+    user_id = x_user_id or x_openwebui_user_id
+    source = x_source or "open-webui"
     thread_id = resolve_thread_id(
-        x_chat_id=x_chat_id,
+        x_chat_id=x_chat_id or x_openwebui_chat_id,
         chat_id=body.chat_id,
         messages=body.messages,
+        user_id=user_id,
     )
     config = _build_run_config(
         thread_id=thread_id,
-        user_id=x_openwebui_user_id,
+        user_id=user_id,
+        source=source,
     )
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created = int(time.time())
 
     logger.info(
-        "chat.completions thread_id={} stream={} chars={} user_id={}",
+        "chat.completions thread_id={} stream={} chars={} user_id={} source={}",
         thread_id,
         body.stream,
         len(user_text),
-        x_openwebui_user_id,
+        user_id,
+        source,
     )
 
     if body.stream:
