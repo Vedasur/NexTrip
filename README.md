@@ -114,6 +114,7 @@ See [`.env.example`](.env.example). Important keys:
 | `LANGFUSE_ENABLED` | `true` to load remote prompts and emit traces |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Langfuse Cloud project keys |
 | `LANGFUSE_HOST` | Default `https://cloud.langfuse.com` |
+| `LANGFUSE_ENVIRONMENT` | Trace environment in Langfuse (default `development`; lowercase, digits, `-`/`_`, max 40 chars, must not start with `langfuse`) |
 | `LANGFUSE_PROMPT_LABEL` | Prompt label to fetch (default `production`) |
 | `LANGFUSE_PROMPT_CACHE_TTL` | Prompt cache TTL seconds (default `60`) |
 
@@ -186,6 +187,7 @@ NexTrip loads the four agent system prompts from [Langfuse Cloud](https://cloud.
    LANGFUSE_PUBLIC_KEY=pk-lf-...
    LANGFUSE_SECRET_KEY=sk-lf-...
    LANGFUSE_HOST=https://cloud.langfuse.com
+   LANGFUSE_ENVIRONMENT=development
    ```
 3. Create the five **text** prompts below with label **`production`**.
 4. Restart the backend. Traces appear under Langfuse → Tracing; prompt versions link to generations via `langfuse_prompt` metadata.

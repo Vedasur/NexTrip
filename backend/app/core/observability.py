@@ -47,10 +47,15 @@ def init_langfuse() -> None:
         public_key=public_key,
         secret_key=secret_key,
         base_url=settings.langfuse_host,
+        environment=settings.langfuse_environment,
         tracing_enabled=True,
     )
     _enabled = True
-    logger.info("Langfuse initialized (host={})", settings.langfuse_host)
+    logger.info(
+        "Langfuse initialized (host={} environment={})",
+        settings.langfuse_host,
+        settings.langfuse_environment,
+    )
 
 
 def is_langfuse_enabled() -> bool:

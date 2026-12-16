@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = "https://cloud.langfuse.com"
+    # Langfuse rejects names that aren't lowercase/digits/-/_ or start with "langfuse".
+    langfuse_environment: str = Field(
+        default="development",
+        max_length=40,
+        pattern=r"^[a-z0-9_-]+$",
+    )
     langfuse_prompt_label: str = "production"
     langfuse_prompt_cache_ttl: int = 60
 
@@ -66,6 +72,13 @@ class Settings(BaseSettings):
     discord_request_timeout: float = Field(default=600.0, gt=0.0)
     # Min seconds between Discord message edits while streaming (rate-limit friendly).
     discord_stream_edit_interval: float = Field(default=1.5, gt=0.2)
+
+    @field_validator("langfuse_environment")
+    @classmethod
+    def _reject_reserved_langfuse_prefix(cls, value: str) -> str:
+        if value.startswith("langfuse"):
+            raise ValueError('must not start with "langfuse"')
+        return value
 
     def parse_id_set(self, raw: str) -> set[int]:
         """Parse a comma-separated list of Discord snowflake ids."""

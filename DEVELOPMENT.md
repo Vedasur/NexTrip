@@ -1,5 +1,24 @@
 # DEVELOPMENT
 
+## [2026-12-16 22:55] - CONFIG
+
+### Changes
+- Added `LANGFUSE_ENVIRONMENT` setting (default `development`), passed to `Langfuse(environment=...)` so traces are no longer filed under Langfuse's `default` environment.
+- Validated against Langfuse's naming rules (lowercase, digits, `-`/`_`, max 40 chars, not starting with `langfuse`) so a bad value fails at startup instead of being rejected by Langfuse.
+- Startup log line now includes the environment.
+
+### Files Modified
+- `backend/app/core/config.py`
+- `backend/app/core/observability.py`
+- `.env.example`, `.env`
+- `README.md`
+
+### Rationale
+Separate dev / staging / production traces in the Langfuse UI.
+
+### Breaking Changes
+None. New traces appear under `development` unless `LANGFUSE_ENVIRONMENT` is set; existing traces stay under `default`.
+
 ## [2026-12-16 22:46] - CONFIG
 
 ### Changes
