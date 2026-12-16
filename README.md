@@ -99,6 +99,7 @@ See [`.env.example`](.env.example). Important keys:
 | `DATABASE_URL` | Async SQLAlchemy DSN (`postgresql+asyncpg://…`) |
 | `DATABASE_URL_SYNC` | Sync DSN for Alembic + LangGraph checkpointer |
 | `BACKEND_API_KEY` | Bearer key required by `/v1` (Open WebUI + Discord) |
+| `WEBUI_SECRET_KEY` | Open WebUI JWT signing key (required; generate with `python -c "import secrets; print(secrets.token_hex(32))"`) |
 | `GATEWAY_BASE_URL` | Base URL the Discord bot uses for `/v1` (default `http://backend:8000`) |
 | `DISCORD_ENABLED` | `true` to run the Discord adapter |
 | `DISCORD_BOT_TOKEN` | Discord bot token |
@@ -138,9 +139,31 @@ Open WebUI is pre-wired with:
 - `OPENAI_API_BASE_URLS=http://backend:8000/v1`
 - `OPENAI_API_KEYS` from `BACKEND_API_KEY`
 - `ENABLE_FORWARD_USER_INFO_HEADERS=true` (forwards `X-OpenWebUI-User-Id` for Langfuse user attribution and `X-OpenWebUI-Chat-Id` so each chat gets its own memory thread)
+- Authentication enabled (`WEBUI_AUTH=true`); public registration disabled (`ENABLE_SIGNUP=false`)
 - Ollama disabled
 
-Select the **`nextrip`** model in Open WebUI and chat. If the model list is empty after first boot (PersistentConfig), add the connection under **Admin → Settings → Connections** with base URL `http://backend:8000/v1`.
+Select the **`nextrip`** model in Open WebUI and chat. If the model list is empty after first boot (PersistentConfig), add the connection under **Admin → Settings → Connections** with base URL `http://backend:8000/v1` and the `BACKEND_API_KEY` value.
+
+### Open WebUI accounts
+
+Open WebUI requires a login. Public self-registration is off; an admin creates every account.
+
+1. **First admin (fresh volume only):** open http://localhost:3000 and use **Create Admin Account**. That first account becomes Admin and sign-ups stay closed afterward.
+2. **Add a user (UI):** avatar menu → **Admin Panel** → **Users** → **+** (Add User). Fill name, email, password, and set Role to `user` (default `pending` blocks access until approved). Share the email/password with them; they can change the password under Settings → Account.
+3. **Add a user (API):** create an API key under Settings → Account → API Keys, then:
+
+```bash
+curl -X POST http://localhost:3000/api/v1/auths/add \
+  -H "Authorization: Bearer <admin-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Jane","email":"jane@example.com","password":"<strong-password>","role":"user"}'
+```
+
+Manage existing accounts under Admin Panel → Users (change role, approve `pending`, delete). Keep **New Sign Ups** off under Admin Panel → Settings → Authentication; a UI toggle overrides the compose `ENABLE_SIGNUP` value after first boot.
+
+**Auth migration note:** Open WebUI only enables authentication on a database with no users. Switching from `WEBUI_AUTH=false` requires deleting the `nextrip_open_webui_data` volume (`docker compose down && docker volume rm nextrip_open_webui_data`), which wipes Open WebUI chat history and local settings. Postgres agent memory is untouched.
+
+**Lost admin password:** stop the stack, then run an Alpine container with the volume mounted, generate a bcrypt hash with `htpasswd -bnBC 10 "" <new-password>`, and `UPDATE auth SET password='<hash>' WHERE email='<admin-email>';` in `/data/webui.db`.
 
 ### Discord bot setup
 

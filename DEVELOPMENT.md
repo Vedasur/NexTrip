@@ -1,5 +1,30 @@
 # DEVELOPMENT
 
+## [2026-12-16 22:46] - CONFIG
+
+### Changes
+- Enabled Open WebUI authentication (`WEBUI_AUTH=true`) with public registration disabled (`ENABLE_SIGNUP=false`).
+- Added `WEBUI_SECRET_KEY` (required), `ENABLE_LOGIN_FORM=true`, and `DEFAULT_USER_ROLE=pending` to the `open-webui` Compose service.
+- Documented first-admin creation, adding users via Admin Panel / API, auth volume migration, and admin password recovery.
+
+### Files Modified
+- `docker-compose.yml`
+- `.env.example`
+- `.env` (local only; not committed)
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Require a login for the chat UI and keep account creation admin-only so the instance is not open to anonymous or self-registered users.
+
+### Breaking Changes
+- Open WebUI now requires login; anonymous access is gone.
+- Enabling auth on an existing `WEBUI_AUTH=false` install requires deleting `nextrip_open_webui_data` (Open WebUI chat history and local settings are wiped; Postgres is untouched).
+
+### Next Steps
+- Create the first admin account at http://localhost:3000 after the volume reset.
+- Re-add the `nextrip` connection under Admin → Settings → Connections if the model list is empty.
+
 ## [2026-12-14 22:55] - FEATURE
 
 ### Changes

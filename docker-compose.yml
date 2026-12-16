@@ -57,7 +57,11 @@ services:
       OPENAI_API_KEYS: ${BACKEND_API_KEY:-local-dev}
       ENABLE_OLLAMA_API: "false"
       ENABLE_FORWARD_USER_INFO_HEADERS: "true"
-      WEBUI_AUTH: "false"
+      WEBUI_AUTH: "true"
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set WEBUI_SECRET_KEY in .env}
+      ENABLE_SIGNUP: "false"
+      ENABLE_LOGIN_FORM: "true"
+      DEFAULT_USER_ROLE: "pending"
     volumes:
       - open_webui_data:/app/backend/data
     depends_on:
