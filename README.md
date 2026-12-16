@@ -16,7 +16,7 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 | LLM | OpenAI-compatible chat model (`OPENAI_MODEL`, default `gpt-6.1-terra`) |
 | API | FastAPI + Uvicorn |
 | Config | pydantic-settings |
-| Logging | Loguru (+ InterceptHandler for stdlib/uvicorn) |
+| Logging | Loguru (+ InterceptHandler for stdlib/uvicorn/py.warnings; filters harmless OpenAI `parsed` serializer warning) |
 | DB | PostgreSQL, SQLAlchemy async, Alembic |
 | Flight scrape | `fast-flights` (optional Bright Data / SearchApi integration) |
 | Research | Tavily Search |

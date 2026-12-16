@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import warnings
 
 from loguru import logger
 
@@ -29,6 +30,15 @@ class InterceptHandler(logging.Handler):
 
 def setup_logging(log_level: str = "INFO") -> None:
     """Configure Loguru sinks and intercept third-party loggers."""
+    # OpenAI structured-output parse wraps ParsedChatCompletion without the
+    # generic type, so message.parsed is typed as None but holds a real model.
+    # Serializing that object emits a harmless Pydantic UserWarning.
+    warnings.filterwarnings(
+        "ignore",
+        message=r"(?s)Pydantic serializer warnings:.*field_name='parsed'",
+        category=UserWarning,
+    )
+
     logger.remove()
     logger.add(
         sys.stderr,
@@ -46,6 +56,11 @@ def setup_logging(log_level: str = "INFO") -> None:
 
     logging.root.handlers = [InterceptHandler()]
     logging.root.setLevel(log_level.upper())
+
+    logging.captureWarnings(True)
+    warnings_logger = logging.getLogger("py.warnings")
+    warnings_logger.handlers = [InterceptHandler()]
+    warnings_logger.propagate = False
 
     for name in (
         "uvicorn",

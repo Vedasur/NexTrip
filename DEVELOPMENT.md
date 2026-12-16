@@ -1,5 +1,25 @@
 # DEVELOPMENT
 
+## [2026-12-16 23:12] - BUGFIX
+
+### Changes
+- Silenced the harmless Pydantic `UserWarning` for OpenAI structured-output `message.parsed` (`Expected none` vs real model like `FlightWatchSummary`).
+- Routed remaining Python warnings through Loguru via `logging.captureWarnings(True)` and an `InterceptHandler` on `py.warnings`.
+
+### Files Modified
+- `backend/app/core/logging.py`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+`chat.completions.with_raw_response.parse()` drops the generic type, so serializers see a model in a field typed as `None`. The structured response itself is correct; the warning was noise that bypassed Loguru.
+
+### Breaking Changes
+None
+
+### Next Steps
+None
+
 ## [2026-12-16 23:15] - FEATURE
 
 ### Changes
