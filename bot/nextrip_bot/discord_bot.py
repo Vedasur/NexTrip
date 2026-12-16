@@ -13,7 +13,7 @@ import discord
 import httpx
 from loguru import logger
 
-from app.core.config import Settings, get_settings
+from nextrip_bot.config import BotSettings, get_settings
 
 _DISCORD_CHUNK_LIMIT = 1900
 _STATUS_MAX_LINES = 8
@@ -98,7 +98,7 @@ def _normalize_progress_line(content: str) -> str | None:
 class GatewayClient:
     """Thin HTTP client for the OpenAI-compatible /v1 gateway."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: BotSettings) -> None:
         self._settings = settings
         self._client = httpx.AsyncClient(
             base_url=settings.gateway_base_url.rstrip("/"),
@@ -388,7 +388,7 @@ class _DiscordReplyStreamer:
 class NexTripDiscordClient(discord.Client):
     """Mention / DM / bot-owned-thread adapter for NexTrip."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: BotSettings) -> None:
         intents = discord.Intents.default()
         intents.message_content = True
         super().__init__(intents=intents)
@@ -554,11 +554,11 @@ class NexTripDiscordClient(discord.Client):
             )
 
 
-def run(settings: Settings | None = None) -> None:
+def run(settings: BotSettings | None = None) -> None:
     """Start the Discord bot process."""
     cfg = settings or get_settings()
 
-    from app.core.logging import setup_logging
+    from nextrip_bot.logging import setup_logging
 
     setup_logging(cfg.log_level)
 

@@ -1,0 +1,22 @@
+# Extends the default gitleaks rule set.
+# Placeholders in .env.example and the lockfile must not fail release scans.
+
+title = "NexTrip gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allow documented placeholders and non-secret lock metadata"
+paths = [
+  '''(^|/)uv\.lock$''',
+  '''(^|/)\.env\.example$''',
+]
+
+regexes = [
+  '''sk-\.\.\.''',
+  '''tvly-\.\.\.''',
+  '''pk-lf-\.\.\.''',
+  '''sk-lf-\.\.\.''',
+  '''changeme''',
+]

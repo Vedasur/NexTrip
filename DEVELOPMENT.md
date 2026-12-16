@@ -1,5 +1,34 @@
 # DEVELOPMENT
 
+## [2026-12-16 23:15] - FEATURE
+
+### Changes
+- Split the Discord bot into a uv workspace member (`bot/nextrip_bot`) with its own slim `BotSettings`, Dockerfile, and dependencies (`discord-py`, `httpx`, `loguru`, `pydantic-settings`).
+- Converted the repo to a uv workspace root (`pyproject.toml` members: `backend`, `bot`) with shared `uv.lock`; backend package is now `nextrip-backend`.
+- Removed Discord settings and `run_discord` from the backend; compose `discord-bot` builds from `bot/Dockerfile`.
+- Added GitHub Actions release workflow on `v*.*.*` tags: main-ancestor guard, gitleaks secret/env scans, `uv lock --check`, then matrix publish of `nextrip-backend` and `nextrip-discord-bot` to GHCR for ArgoCD.
+
+### Files Modified
+- `pyproject.toml`, `uv.lock`
+- `backend/pyproject.toml`, `backend/Dockerfile`, `backend/app/entrypoint.py`, `backend/app/core/config.py`
+- `bot/pyproject.toml`, `bot/Dockerfile`, `bot/nextrip_bot/**` (new)
+- Deleted `backend/app/channels/`
+- `docker-compose.yml`
+- `.github/workflows/release.yml`, `.gitleaks.toml` (new)
+- `.env.example`, `README.md`, `DEVELOPMENT.md`
+
+### Rationale
+Keep the Discord adapter deployable as a separate image that only talks HTTP to the backend `/v1` gateway, and automate tagged image publishes so ArgoCD GitOps can roll out releases without building in-cluster.
+
+### Breaking Changes
+- `uv run nextrip-discord` / Discord settings live under the `bot/` package; `python -m app.entrypoint discord` is gone.
+- Compose `discord-bot` no longer uses `backend/Dockerfile`.
+- Published image names are `ghcr.io/vedasur/nextrip-backend` and `ghcr.io/vedasur/nextrip-discord-bot` (not a single shared image).
+
+### Next Steps
+- Configure ArgoCD Image Updater (or manifest pins) against the GHCR tags.
+- Optionally make GHCR packages public, or add a pull secret for ArgoCD.
+
 ## [2026-12-16 22:55] - CONFIG
 
 ### Changes

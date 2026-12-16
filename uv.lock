@@ -6,6 +6,13 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 
+[manifest]
+members = [
+    "nextrip",
+    "nextrip-backend",
+    "nextrip-bot",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.7.1"
@@ -1562,12 +1569,26 @@ wheels = [
 [[package]]
 name = "nextrip"
 version = "0.1.0"
-source = { editable = "." }
+source = { virtual = "." }
+dependencies = [
+    { name = "nextrip-backend" },
+    { name = "nextrip-bot" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "nextrip-backend", editable = "backend" },
+    { name = "nextrip-bot", editable = "bot" },
+]
+
+[[package]]
+name = "nextrip-backend"
+version = "0.1.0"
+source = { editable = "backend" }
 dependencies = [
     { name = "alembic" },
     { name = "apscheduler" },
     { name = "asyncpg" },
-    { name = "discord-py" },
     { name = "fast-flights" },
     { name = "fastapi" },
     { name = "greenlet" },
@@ -1591,7 +1612,6 @@ requires-dist = [
     { name = "alembic" },
     { name = "apscheduler" },
     { name = "asyncpg" },
-    { name = "discord-py", specifier = ">=2.7.1" },
     { name = "fast-flights" },
     { name = "fastapi" },
     { name = "greenlet" },
@@ -1608,6 +1628,27 @@ requires-dist = [
     { name = "python-dotenv" },
     { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "uvicorn", extras = ["standard"] },
+]
+
+[[package]]
+name = "nextrip-bot"
+version = "0.1.0"
+source = { editable = "bot" }
+dependencies = [
+    { name = "discord-py" },
+    { name = "httpx" },
+    { name = "loguru" },
+    { name = "pydantic-settings" },
+    { name = "python-dotenv" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "discord-py", specifier = ">=2.7.1" },
+    { name = "httpx" },
+    { name = "loguru" },
+    { name = "pydantic-settings" },
+    { name = "python-dotenv" },
 ]
 
 [[package]]

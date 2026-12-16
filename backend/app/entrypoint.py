@@ -1,4 +1,4 @@
-"""Container entrypoints: migrate, then run API, scheduler, or Discord bot."""
+"""Container entrypoints: migrate, then run API or scheduler."""
 
 from __future__ import annotations
 
@@ -32,21 +32,12 @@ def run_scheduler() -> None:
     run()
 
 
-def run_discord() -> None:
-    """Start the Discord channel adapter (no DB migrations)."""
-    from app.channels.discord_bot import run
-
-    run()
-
-
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "api"
     if cmd == "api":
         run_api()
     elif cmd == "scheduler":
         run_scheduler()
-    elif cmd == "discord":
-        run_discord()
     elif cmd == "migrate":
         migrate()
     else:

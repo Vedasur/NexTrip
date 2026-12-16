@@ -23,35 +23,43 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 | Hotels/restaurants | SerpApi `tripadvisor` + `tripadvisor_place` |
 | Cron | APScheduler (daily price scout) |
 | Observability | Langfuse Cloud (prompt management + tracing) |
-| Packaging | uv + Docker Compose |
+| Packaging | uv workspace + Docker Compose |
 | Chat UI | Open WebUI |
-| Discord | discord.py adapter → `/v1` gateway |
+| Discord | discord.py adapter → `/v1` gateway (separate `bot/` package) |
+| CI/CD | GitHub Actions release on `v*.*.*` tags → GHCR |
 
 ## Project structure
 
 ```
+pyproject.toml              # uv workspace root (members: backend, bot)
+uv.lock                     # shared lockfile
 backend/
+  pyproject.toml            # nextrip-backend package
+  Dockerfile
   app/
     main.py                 # FastAPI app + lifespan / checkpointer
-    entrypoint.py           # migrate + api|scheduler|discord entry
+    entrypoint.py           # migrate + api|scheduler entry
     core/                   # settings, logging, Langfuse observability
     agents/                 # supervisor graph + specialists + prompts.py
-    channels/               # Discord adapter (HTTP client → /v1)
     tools/                  # Tavily, TripAdvisor, fast-flights
     api/v1/                 # OpenAI-compat gateway + flight history APIs
     db/                     # models, async engine
     services/               # daily price tracker
     worker/                 # APScheduler process
   alembic/                  # migrations
+bot/
+  pyproject.toml            # nextrip-bot package (slim deps)
   Dockerfile
+  nextrip_bot/              # Discord adapter (HTTP client → /v1)
 docker-compose.yml          # postgres, backend, scheduler, open-webui, discord-bot
+.github/workflows/release.yml
+.gitleaks.toml
 agent_prompts.md            # production system prompts to paste into Langfuse
-pyproject.toml
-uv.lock
 .env.example
 ```
 
 There is no Streamlit `/frontend` — Open WebUI (port 3000) and the optional Discord bot are the chat frontends.
+
 ## Setup (uv)
 
 ```bash
@@ -59,7 +67,7 @@ There is no Streamlit `/frontend` — Open WebUI (port 3000) and the optional Di
 cp .env.example .env
 # fill OPENAI_API_KEY, TAVILY_API_KEY, SERPAPI_API_KEY, …
 
-uv sync
+uv sync   # installs both workspace members into .venv
 ```
 
 Local API (Postgres must be reachable via `DATABASE_URL` / `DATABASE_URL_SYNC`):
@@ -67,7 +75,7 @@ Local API (Postgres must be reachable via `DATABASE_URL` / `DATABASE_URL_SYNC`):
 ```bash
 uv run alembic -c backend/alembic.ini upgrade head
 uv run nextrip-api
-# or: uv run python -m app.entrypoint api
+# or: uv run --package nextrip-backend python -m app.entrypoint api
 ```
 
 Scheduler only:
@@ -81,7 +89,7 @@ Discord bot only (backend must be reachable at `GATEWAY_BASE_URL`):
 ```bash
 # requires DISCORD_ENABLED=true and DISCORD_BOT_TOKEN in .env
 uv run nextrip-discord
-# or: uv run python -m app.entrypoint discord
+# or: uv run --package nextrip-bot python -m nextrip_bot
 ```
 
 ## Environment variables
@@ -127,13 +135,13 @@ docker compose up --build
 
 Services:
 
-| Service | URL / role |
-| --- | --- |
-| `backend` | http://localhost:8000 — agent API + OpenAI-compat `/v1` gateway |
-| `open-webui` | http://localhost:3000 — chat UI |
-| `discord-bot` | Discord mentions/DMs → `/v1` (no-op exit if `DISCORD_ENABLED=false`) |
-| `scheduler` | daily flight price scout |
-| `postgres` | localhost:5432 |
+| Service | URL / role | Image |
+| --- | --- | --- |
+| `backend` | http://localhost:8000 — agent API + OpenAI-compat `/v1` gateway | `backend/Dockerfile` |
+| `open-webui` | http://localhost:3000 — chat UI | `ghcr.io/open-webui/open-webui:main` |
+| `discord-bot` | Discord mentions/DMs → `/v1` (no-op exit if `DISCORD_ENABLED=false`) | `bot/Dockerfile` |
+| `scheduler` | daily flight price scout | same as `backend` |
+| `postgres` | localhost:5432 | `postgres:16-alpine` |
 
 Open WebUI is pre-wired with:
 
@@ -174,6 +182,25 @@ Manage existing accounts under Admin Panel → Users (change role, approve `pend
 4. In `.env` set `DISCORD_ENABLED=true` and restart `discord-bot` (`docker compose up -d discord-bot`).
 
 Usage: mention the bot in a channel (it opens a thread and keeps that conversation as one LangGraph thread), continue chatting in the thread without mentioning, or DM the bot. While the agents work, the bot edits a status message with live progress, then streams the final answer.
+
+## Release / CI
+
+Pushing a semver tag matching `v*.*.*` (for example `v1.2.3`) on a commit that is already on `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml):
+
+1. **Checks** — tag must be an ancestor of `origin/main`; `.env` must not be tracked; `uv lock --check`; [gitleaks](https://github.com/gitleaks/gitleaks) scans git history and the working tree (config in [`.gitleaks.toml`](.gitleaks.toml)).
+2. **Build & push** — publishes both images to GHCR with tags `1.2.3`, `1.2`, `1`, `v1.2.3`, the full git SHA, and `latest`:
+   - `ghcr.io/vedasur/nextrip-backend`
+   - `ghcr.io/vedasur/nextrip-discord-bot`
+
+ArgoCD / Image Updater can pin on those tags (or digests from the workflow summary). No GitOps repo writes happen in this pipeline.
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+```
+
+Packages need `packages: write` (granted by the workflow) and, for private images, ArgoCD needs a pull credential for `ghcr.io`.
+
 ## Langfuse (prompts + tracing)
 
 NexTrip loads the four agent system prompts from [Langfuse Cloud](https://cloud.langfuse.com) and traces every graph turn (supervisor, specialists, tools, LLM calls) into one Langfuse **session** per Open WebUI chat (`langfuse_session_id` = thread id).
