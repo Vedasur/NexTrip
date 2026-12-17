@@ -37,6 +37,7 @@ _NODE_PROGRESS: dict[str, str] = {
     "advisor": "Researching the destination…",
     "planner": "Looking for hotels and restaurants…",
     "flight_scout": "Searching flights…",
+    "chart_analyst": "Drawing the chart…",
     "responder": "Writing your reply…",
 }
 
@@ -147,15 +148,19 @@ def _tool_input_summary(name: str, tool_input: Any) -> str:
         budget_bit = f", budget ≤ {budget}/person" if budget is not None else ""
         return f"Searching restaurants: {query}{budget_bit}"
 
-    if name == "scout_flights":
+    if name == "search_flights":
         origin = tool_input.get("origin", "?")
         destination = tool_input.get("destination", "?")
-        depart = tool_input.get("depart_date", "?")
+        depart = tool_input.get("outbound_date", "?")
         ret = tool_input.get("return_date")
         route = f"{origin} → {destination} on {depart}"
         if ret:
             route += f", return {ret}"
         return f"Searching flights: {route}"
+
+    if name.startswith("generate_") and name.endswith("_chart"):
+        title = tool_input.get("title") or tool_input.get("name") or name
+        return f"Generating chart: {title}"
 
     return f"Running {name}…"
 
@@ -189,19 +194,30 @@ def _tool_output_summary(name: str, output: Any) -> str:
             return f"Found {len(data)} {kind}"
         return f"{kind.capitalize()} search finished"
 
-    if name == "scout_flights" and isinstance(data, dict):
+    if name == "search_flights" and isinstance(data, dict):
+        if data.get("status") == "missing_parameters":
+            missing = data.get("missing") or []
+            return f"Need more flight details: {', '.join(missing)}"
         options = data.get("options") or []
         best = data.get("best_price")
         currency = data.get("currency") or ""
-        tracked = data.get("tracked_flight_id")
         parts: list[str] = []
         if best is not None:
             parts.append(f"Best fare {best} {currency}".strip())
         elif isinstance(options, list):
             parts.append(f"Found {len(options)} flight options")
-        if tracked:
-            parts.append("tracking enabled")
+        insights = data.get("price_insights")
+        if isinstance(insights, dict) and insights.get("price_history"):
+            parts.append("price history available")
         return ", ".join(parts) if parts else "Flight search finished"
+
+    if name.startswith("generate_") and name.endswith("_chart"):
+        url = None
+        if isinstance(data, dict):
+            url = data.get("resultObj") or data.get("url") or data.get("image_url")
+        elif isinstance(data, str) and data.startswith("http"):
+            url = data
+        return f"Chart ready: {url}" if url else "Chart generated"
 
     return f"{name} finished"
 

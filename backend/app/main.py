@@ -10,7 +10,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
 from app.agents.graph import build_graph, reset_graph
-from app.api.v1.endpoints.flights import router as flights_router
 from app.api.v1.openai_compat import router as openai_router
 from app.api.v1.schemas import HealthOut
 from app.core.config import get_settings
@@ -71,7 +70,6 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.include_router(openai_router, prefix="/v1")
-    app.include_router(flights_router)
 
     @app.get("/health", response_model=HealthOut)
     async def health() -> HealthOut:

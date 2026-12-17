@@ -9,6 +9,7 @@ from langgraph.graph import START, StateGraph
 from loguru import logger
 
 from app.agents.advisor import advisor_node
+from app.agents.chart_analyst import chart_analyst_node
 from app.agents.flight_scout import flight_scout_node
 from app.agents.planner import planner_node
 from app.agents.responder import responder_node
@@ -25,6 +26,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     builder.add_node("advisor", advisor_node)
     builder.add_node("planner", planner_node)
     builder.add_node("flight_scout", flight_scout_node)
+    builder.add_node("chart_analyst", chart_analyst_node)
     builder.add_node("responder", responder_node)
 
     builder.add_edge(START, "supervisor")

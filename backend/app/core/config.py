@@ -1,7 +1,6 @@
 """Application settings via pydantic-settings."""
 
 from functools import lru_cache
-from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -32,18 +31,20 @@ class Settings(BaseSettings):
     tavily_api_key: SecretStr
     serpapi_api_key: SecretStr
 
-    # Database
-    database_url: str = (
-        "postgresql+asyncpg://nextrip:nextrip@localhost:5432/nextrip"
-    )
-    # Sync DSN for Alembic and LangGraph checkpointer (psycopg)
+    # Postgres sync DSN for LangGraph checkpointer (psycopg)
     database_url_sync: str = "postgresql://nextrip:nextrip@localhost:5432/nextrip"
 
-    # Flight scout cron
-    flight_scout_cron_hour: int = 6
-    flight_scraper_integration: Literal["none", "brightdata", "searchapi"] = "none"
-    brightdata_zone: str | None = None
-    searchapi_api_key: SecretStr | None = None
+    # Flight search defaults (SerpApi google_flights)
+    flight_default_currency: str = "USD"
+    flight_default_results: int = 10
+    flight_deep_search: bool = False
+    flight_locale_hl: str = "en"
+    flight_locale_gl: str = "us"
+
+    # AntV chart MCP (streamable HTTP)
+    chart_mcp_enabled: bool = True
+    chart_mcp_url: str = "http://chart-mcp:1122/mcp"
+    chart_mcp_timeout: float = 60.0
 
     # Langfuse (prompt management + tracing)
     langfuse_enabled: bool = False

@@ -1,5 +1,43 @@
 # DEVELOPMENT
 
+## [2026-12-17 21:50] - FEATURE
+
+### Changes
+- Replaced `fast-flights` scraping with SerpApi `engine=google_flights` (`search_flights` tool): top N options (default 10), cabin/trip/stops filters, and `price_insights` with date-normalized `price_history`.
+- Required-parameter gating: supervisor asks for missing origin/destination/outbound date/trip type/travel class/(return date for round-trip) before routing to Flight Scout; tool returns `missing_parameters` without spending SerpApi credits if called incomplete.
+- Added AntV `@antv/mcp-server-chart` as compose service `chart-mcp` (streamable HTTP) and a `chart_analyst` specialist that loads tools via `langchain-mcp-adapters`, returning image URLs embedded by the responder as markdown images.
+- Removed the flight watchlist / daily price cron entirely: deleted SQLAlchemy models, Alembic, APScheduler worker, flight REST endpoints (`/api/v1/flights/*`), and related deps. Postgres remains only for LangGraph checkpoints.
+- Renamed shared state `flight_watch` → `flight_search`; added `trip_type`, `travel_class`, `stops`, `max_results`, and `charts` to trip state / router decision.
+- Extracted shared `serpapi_get` helper used by TripAdvisor and Google Flights tools.
+
+### Files Modified
+- `backend/app/tools/serpapi.py` (new), `backend/app/tools/flights.py`, `backend/app/tools/tripadvisor.py`, `backend/app/tools/charts.py` (new)
+- `backend/app/agents/schemas.py`, `state.py`, `prompts.py`, `supervisor.py`, `responder.py`, `flight_scout.py`, `chart_analyst.py` (new), `graph.py`
+- `backend/app/api/v1/openai_compat.py`, `backend/app/api/v1/schemas.py`
+- `backend/app/core/config.py`, `backend/app/core/logging.py`
+- `backend/app/main.py`, `backend/app/entrypoint.py`, `backend/pyproject.toml`
+- `chart-mcp/Dockerfile` (new), `docker-compose.yml`
+- Deleted `backend/app/db/`, `backend/alembic/`, `backend/alembic.ini`, `backend/app/services/`, `backend/app/worker/`, `backend/app/api/v1/endpoints/`
+- `.env.example`, `uv.lock`, `README.md`, `DEVELOPMENT.md`
+
+### Rationale
+SerpApi already powers TripAdvisor in this repo and exposes Google Flights plus built-in price insights, so a local scrape + daily snapshot database was redundant. Charting via MCP keeps visualization out of the Python image while still showing images in Open WebUI / Discord.
+
+### Breaking Changes
+- `GET /api/v1/flights/tracked` and `GET /api/v1/flights/{id}/history` removed.
+- Scheduler service / `nextrip-scheduler` / `FLIGHT_SCOUT_CRON_HOUR` / `FLIGHT_SCRAPER_INTEGRATION` / Bright Data / SearchApi settings removed.
+- `DATABASE_URL` (async SQLAlchemy) removed; only `DATABASE_URL_SYNC` remains for the checkpointer.
+- Langfuse prompt variables: `flight_watch` → `flight_search`; add `charts` and create `nextrip-chart-analyst`.
+- Flight tool renamed `scout_flights` → `search_flights`.
+
+### Dependencies
+- Added: `langchain-mcp-adapters` (+ MCP transitive deps)
+- Removed: `fast-flights`, `apscheduler`, `sqlalchemy[asyncio]`, `asyncpg`, `alembic`, `greenlet`
+
+### Next Steps
+- Update Langfuse production prompts to match the new variable names and `nextrip-chart-analyst`.
+- Optionally enable `FLIGHT_DEEP_SEARCH=true` if browser-parity fares matter more than latency.
+
 ## [2026-12-16 23:12] - BUGFIX
 
 ### Changes

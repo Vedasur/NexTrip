@@ -1,8 +1,7 @@
-"""Pydantic schemas for OpenAI-compatible and flight APIs."""
+"""Pydantic schemas for OpenAI-compatible APIs."""
 
 from __future__ import annotations
 
-from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -46,40 +45,6 @@ class ModelCard(BaseModel):
 class ModelList(BaseModel):
     object: str = "list"
     data: list[ModelCard]
-
-
-class TrackedFlightOut(BaseModel):
-    id: int
-    thread_id: str | None
-    origin: str
-    destination: str
-    depart_date: date
-    return_date: date | None
-    trip_type: str
-    seat: str
-    adults: int
-    children: int
-    max_stops: int | None
-    currency: str
-    is_active: bool
-    last_scouted_at: datetime | None
-
-    model_config = {"from_attributes": True}
-
-
-class FlightSnapshotOut(BaseModel):
-    id: int
-    tracked_flight_id: int
-    captured_on: date
-    airline: str
-    price: float
-    duration_minutes: int | None
-    stops: int | None
-    departure_time: str
-    arrival_time: str | None
-    is_best: bool
-
-    model_config = {"from_attributes": True}
 
 
 class HealthOut(BaseModel):

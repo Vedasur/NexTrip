@@ -1,71 +1,150 @@
-"""Flight Scout tools — fast-flights search + watchlist upsert."""
+"""Flight Scout tools — SerpApi Google Flights search + price insights."""
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from langchain_core.tools import tool
 from loguru import logger
-from sqlalchemy import select
 
 from app.core.config import get_settings
-from app.db.database import get_session_factory
-from app.db.models import TrackedFlight
+from app.tools.serpapi import serpapi_get
+
+TripType = Literal["one-way", "round-trip"]
+TravelClass = Literal["economy", "premium-economy", "business", "first"]
+StopsFilter = Literal["any", "nonstop", "1-or-fewer", "2-or-fewer"]
+
+_TRIP_TYPE_TO_SERPAPI = {"round-trip": 1, "one-way": 2}
+_TRAVEL_CLASS_TO_SERPAPI = {
+    "economy": 1,
+    "premium-economy": 2,
+    "business": 3,
+    "first": 4,
+}
+_STOPS_TO_SERPAPI = {
+    "any": 0,
+    "nonstop": 1,
+    "1-or-fewer": 2,
+    "2-or-fewer": 3,
+}
+
+_REQUIRED_LABELS = {
+    "origin": "origin airport (IATA code, e.g. CDG)",
+    "destination": "destination airport (IATA code, e.g. LIS)",
+    "outbound_date": "outbound date (YYYY-MM-DD)",
+    "trip_type": "trip type (one-way or round-trip)",
+    "travel_class": "travel class (economy, premium-economy, business, or first)",
+    "return_date": "return date (YYYY-MM-DD) for round-trip",
+}
 
 
-def _build_integration() -> Any | None:
-    settings = get_settings()
-    mode = settings.flight_scraper_integration
-    if mode == "none":
-        return None
-    if mode == "brightdata":
-        from fast_flights.integrations import BrightData
+def _missing_parameters(
+    *,
+    origin: str | None,
+    destination: str | None,
+    outbound_date: str | None,
+    trip_type: TripType | None,
+    travel_class: TravelClass | None,
+    return_date: str | None,
+) -> list[str]:
+    missing: list[str] = []
+    if not origin:
+        missing.append("origin")
+    if not destination:
+        missing.append("destination")
+    if not outbound_date:
+        missing.append("outbound_date")
+    if not trip_type:
+        missing.append("trip_type")
+    if not travel_class:
+        missing.append("travel_class")
+    if trip_type == "round-trip" and not return_date:
+        missing.append("return_date")
+    return missing
 
-        if not settings.brightdata_zone:
-            raise ValueError("BRIGHTDATA_ZONE is required when using brightdata")
-        return BrightData(zone=settings.brightdata_zone)
-    if mode == "searchapi":
-        from fast_flights.integrations import SearchApi
 
-        return SearchApi()
-    return None
+def _question_for_missing(missing: list[str]) -> str:
+    labels = [_REQUIRED_LABELS.get(key, key) for key in missing]
+    if len(labels) == 1:
+        return f"Please provide the {labels[0]} so I can search flights."
+    joined = ", ".join(labels[:-1]) + f", and {labels[-1]}"
+    return f"Please provide the {joined} so I can search flights."
 
 
-def _serialize_flight(item: Any) -> dict[str, Any]:
-    first_leg = item.flights[0] if item.flights else None
-    last_leg = item.flights[-1] if item.flights else None
-
-    def _fmt_dt(value: Any) -> str | None:
-        if value is None:
-            return None
-        d = value.date
-        t = value.time
-        return f"{d[0]:04d}-{d[1]:02d}-{d[2]:02d} {t[0]:02d}:{t[1]:02d}"
-
-    departure = _fmt_dt(first_leg.departure) if first_leg else ""
-    arrival = _fmt_dt(last_leg.arrival) if last_leg else None
-    duration = sum(leg.duration for leg in item.flights) if item.flights else None
-    stops = max(len(item.flights) - 1, 0) if item.flights else None
-
+def _serialize_leg(leg: dict[str, Any]) -> dict[str, Any]:
+    dep = leg.get("departure_airport") or {}
+    arr = leg.get("arrival_airport") or {}
     return {
-        "price": item.price,
-        "airlines": list(item.airlines or []),
-        "airline": ", ".join(item.airlines) if item.airlines else "unknown",
-        "type": item.type,
-        "duration_minutes": duration,
-        "stops": stops,
-        "departure_time": departure or "",
-        "arrival_time": arrival,
-        "legs": [
+        "airline": leg.get("airline"),
+        "flight_number": leg.get("flight_number"),
+        "airplane": leg.get("airplane"),
+        "travel_class": leg.get("travel_class"),
+        "duration_minutes": leg.get("duration"),
+        "from": dep.get("id"),
+        "from_name": dep.get("name"),
+        "departure_time": dep.get("time"),
+        "to": arr.get("id"),
+        "to_name": arr.get("name"),
+        "arrival_time": arr.get("time"),
+    }
+
+
+def _serialize_flight(item: dict[str, Any], currency: str) -> dict[str, Any]:
+    legs = [_serialize_leg(leg) for leg in (item.get("flights") or [])]
+    layovers = item.get("layovers") or []
+    first = legs[0] if legs else {}
+    last = legs[-1] if legs else {}
+    airlines = sorted(
+        {leg.get("airline") for leg in legs if leg.get("airline")}
+    )
+    flight_numbers = [
+        leg.get("flight_number") for leg in legs if leg.get("flight_number")
+    ]
+    return {
+        "price": item.get("price"),
+        "currency": currency,
+        "type": item.get("type"),
+        "airline": ", ".join(airlines) if airlines else "unknown",
+        "airlines": airlines,
+        "airline_logo": item.get("airline_logo"),
+        "total_duration_minutes": item.get("total_duration"),
+        "stops": max(len(legs) - 1, 0) if legs else len(layovers),
+        "departure_time": first.get("departure_time"),
+        "arrival_time": last.get("arrival_time"),
+        "flight_numbers": flight_numbers,
+        "layovers": [
             {
-                "from": leg.from_airport.code,
-                "to": leg.to_airport.code,
-                "duration_minutes": leg.duration,
-                "plane_type": leg.plane_type,
+                "id": stop.get("id"),
+                "name": stop.get("name"),
+                "duration_minutes": stop.get("duration"),
             }
-            for leg in (item.flights or [])
+            for stop in layovers
         ],
+        "legs": legs,
+        "carbon_emissions": item.get("carbon_emissions"),
+        "departure_token": item.get("departure_token"),
+    }
+
+
+def _serialize_price_insights(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    history: list[dict[str, Any]] = []
+    for pair in raw.get("price_history") or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+            continue
+        ts, price = pair[0], pair[1]
+        try:
+            day = datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat()
+        except (TypeError, ValueError, OSError, OverflowError):
+            continue
+        history.append({"date": day, "price": price})
+    return {
+        "lowest_price": raw.get("lowest_price"),
+        "price_level": raw.get("price_level"),
+        "typical_price_range": raw.get("typical_price_range"),
+        "price_history": history,
     }
 
 
@@ -73,209 +152,165 @@ def search_flights_raw(
     *,
     origin: str,
     destination: str,
-    depart_date: str,
+    outbound_date: str,
     return_date: str | None = None,
-    trip_type: Literal["one-way", "round-trip"] = "one-way",
-    seat: Literal["economy", "premium-economy", "business", "first"] = "economy",
+    trip_type: TripType = "one-way",
+    travel_class: TravelClass = "economy",
     adults: int = 1,
     children: int = 0,
-    max_stops: int | None = None,
-    currency: str = "USD",
-    max_results: int = 10,
-) -> list[dict[str, Any]]:
-    """Call fast-flights and return serialized options."""
-    from fast_flights import FlightQuery, Passengers, create_query, get_flights
+    stops: StopsFilter = "any",
+    currency: str | None = None,
+    max_price: float | None = None,
+    max_results: int | None = None,
+) -> dict[str, Any]:
+    """Call SerpApi google_flights and return serialized options + price insights."""
+    settings = get_settings()
+    currency = (currency or settings.flight_default_currency).upper()
+    limit = max_results if max_results is not None else settings.flight_default_results
 
-    flights = [
-        FlightQuery(
-            date=depart_date,
-            from_airport=origin.upper(),
-            to_airport=destination.upper(),
-            max_stops=max_stops,
-        )
-    ]
+    params: dict[str, Any] = {
+        "engine": "google_flights",
+        "departure_id": origin.upper(),
+        "arrival_id": destination.upper(),
+        "outbound_date": outbound_date,
+        "type": _TRIP_TYPE_TO_SERPAPI[trip_type],
+        "travel_class": _TRAVEL_CLASS_TO_SERPAPI[travel_class],
+        "adults": adults,
+        "children": children,
+        "stops": _STOPS_TO_SERPAPI[stops],
+        "currency": currency,
+        "hl": settings.flight_locale_hl,
+        "gl": settings.flight_locale_gl,
+        "sort_by": 2,  # price
+        "deep_search": str(settings.flight_deep_search).lower(),
+    }
     if trip_type == "round-trip":
         if not return_date:
             raise ValueError("return_date is required for round-trip searches")
-        flights.append(
-            FlightQuery(
-                date=return_date,
-                from_airport=destination.upper(),
-                to_airport=origin.upper(),
-                max_stops=max_stops,
-            )
-        )
+        params["return_date"] = return_date
+    if max_price is not None:
+        params["max_price"] = int(max_price)
 
-    query = create_query(
-        flights=flights,
-        seat=seat,
-        trip=trip_type,
-        passengers=Passengers(adults=adults, children=children),
-        currency=currency,
-        max_stops=max_stops,
+    data = serpapi_get(params, timeout=90.0)
+    if data.get("error"):
+        raise RuntimeError(str(data["error"]))
+
+    combined = list(data.get("best_flights") or []) + list(
+        data.get("other_flights") or []
     )
-    integration = _build_integration()
-    result = get_flights(query, integration=integration)
-    serialized = [_serialize_flight(item) for item in list(result)[:max_results]]
-    serialized.sort(key=lambda x: x.get("price") or 10**9)
-    return serialized
+    options = [_serialize_flight(item, currency) for item in combined]
+    options = [o for o in options if o.get("price") is not None]
+    options.sort(key=lambda x: x.get("price") or 10**9)
+    options = options[: max(limit, 0)]
+
+    return {
+        "status": "ok",
+        "currency": currency,
+        "options": options,
+        "best_price": options[0]["price"] if options else None,
+        "price_insights": _serialize_price_insights(data.get("price_insights")),
+        "note": (
+            "Round-trip prices are for the full trip; listed itineraries are "
+            "outbound legs. Return-leg details need a follow-up departure_token "
+            "request (not performed here)."
+            if trip_type == "round-trip"
+            else None
+        ),
+    }
 
 
-async def upsert_tracked_flight(
-    *,
-    thread_id: str | None,
-    origin: str,
-    destination: str,
-    depart_date: str,
+@tool("search_flights")
+def search_flights(
+    origin: str | None = None,
+    destination: str | None = None,
+    outbound_date: str | None = None,
     return_date: str | None = None,
-    trip_type: str = "one-way",
-    seat: str = "economy",
+    trip_type: TripType | None = None,
+    travel_class: TravelClass | None = None,
     adults: int = 1,
     children: int = 0,
-    max_stops: int | None = None,
-    currency: str = "USD",
-) -> int:
-    """Insert or reuse a tracked_flights row; return its id.
-
-    Uses select-then-write because Postgres UNIQUE treats NULLs as distinct,
-    so ON CONFLICT is unreliable when return_date / max_stops is NULL.
-    """
-    factory = get_session_factory()
-    depart = date.fromisoformat(depart_date)
-    ret = date.fromisoformat(return_date) if return_date else None
-    now = datetime.now(timezone.utc)
-
-    async with factory() as session:
-        stmt = select(TrackedFlight).where(
-            TrackedFlight.origin == origin.upper(),
-            TrackedFlight.destination == destination.upper(),
-            TrackedFlight.depart_date == depart,
-            TrackedFlight.trip_type == trip_type,
-            TrackedFlight.seat == seat,
-            TrackedFlight.adults == adults,
-            TrackedFlight.children == children,
-            TrackedFlight.currency == currency,
-        )
-        if ret is None:
-            stmt = stmt.where(TrackedFlight.return_date.is_(None))
-        else:
-            stmt = stmt.where(TrackedFlight.return_date == ret)
-        if max_stops is None:
-            stmt = stmt.where(TrackedFlight.max_stops.is_(None))
-        else:
-            stmt = stmt.where(TrackedFlight.max_stops == max_stops)
-
-        existing = (await session.execute(stmt)).scalar_one_or_none()
-        if existing is not None:
-            existing.is_active = True
-            existing.thread_id = thread_id
-            existing.last_scouted_at = now
-            await session.commit()
-            return int(existing.id)
-
-        row = TrackedFlight(
-            thread_id=thread_id,
-            origin=origin.upper(),
-            destination=destination.upper(),
-            depart_date=depart,
-            return_date=ret,
-            trip_type=trip_type,
-            seat=seat,
-            adults=adults,
-            children=children,
-            max_stops=max_stops,
-            currency=currency,
-            is_active=True,
-            last_scouted_at=now,
-        )
-        session.add(row)
-        await session.commit()
-        await session.refresh(row)
-        return int(row.id)
-
-
-@tool("scout_flights")
-async def scout_flights(
-    origin: str,
-    destination: str,
-    depart_date: str,
-    return_date: str | None = None,
-    trip_type: Literal["one-way", "round-trip"] = "one-way",
-    seat: Literal["economy", "premium-economy", "business", "first"] = "economy",
-    adults: int = 1,
-    children: int = 0,
-    max_stops: int | None = None,
-    currency: str = "USD",
-    thread_id: str | None = None,
+    stops: StopsFilter = "any",
+    currency: str | None = None,
+    max_price: float | None = None,
+    max_results: int | None = None,
 ) -> dict[str, Any]:
-    """Search Google Flights via fast-flights and register the route for daily price tracking.
+    """Search Google Flights via SerpApi and return top options plus price insights.
+
+    Required: origin, destination, outbound_date, trip_type, travel_class.
+    Also required when trip_type is round-trip: return_date.
+    If any required field is missing, returns status=missing_parameters instead
+    of calling SerpApi — ask the traveler for those fields.
 
     Args:
         origin: IATA airport code, e.g. CDG.
         destination: IATA airport code, e.g. LIS.
-        depart_date: Outbound date YYYY-MM-DD.
+        outbound_date: Outbound date YYYY-MM-DD.
         return_date: Return date YYYY-MM-DD for round-trips.
         trip_type: one-way or round-trip.
-        seat: Cabin class.
-        adults: Number of adult passengers.
-        children: Number of child passengers.
-        max_stops: Optional stop limit (0 = nonstop).
+        travel_class: Cabin class.
+        adults: Number of adult passengers (default 1).
+        children: Number of child passengers (default 0).
+        stops: any | nonstop | 1-or-fewer | 2-or-fewer.
         currency: ISO currency code for prices.
-        thread_id: Conversation thread id for attribution (optional).
+        max_price: Optional maximum ticket price filter.
+        max_results: How many options to return (default 10).
     """
+    missing = _missing_parameters(
+        origin=origin,
+        destination=destination,
+        outbound_date=outbound_date,
+        trip_type=trip_type,
+        travel_class=travel_class,
+        return_date=return_date,
+    )
+    if missing:
+        question = _question_for_missing(missing)
+        return {
+            "status": "missing_parameters",
+            "missing": missing,
+            "question": question,
+            "options": [],
+            "price_insights": None,
+            "best_price": None,
+        }
+
+    assert origin and destination and outbound_date and trip_type and travel_class
     try:
-        options = search_flights_raw(
+        result = search_flights_raw(
             origin=origin,
             destination=destination,
-            depart_date=depart_date,
+            outbound_date=outbound_date,
             return_date=return_date,
             trip_type=trip_type,
-            seat=seat,
+            travel_class=travel_class,
             adults=adults,
             children=children,
-            max_stops=max_stops,
+            stops=stops,
             currency=currency,
+            max_price=max_price,
+            max_results=max_results,
         )
     except Exception as exc:
         logger.exception("Flight search failed for {} -> {}", origin, destination)
-        return {"error": str(exc), "options": [], "tracked_flight_id": None}
-
-    tracked_id: int | None = None
-    try:
-        tracked_id = await upsert_tracked_flight(
-            thread_id=thread_id,
-            origin=origin,
-            destination=destination,
-            depart_date=depart_date,
-            return_date=return_date,
-            trip_type=trip_type,
-            seat=seat,
-            adults=adults,
-            children=children,
-            max_stops=max_stops,
-            currency=currency,
-        )
-    except Exception:
-        logger.exception("Failed to upsert tracked flight watchlist row")
+        return {
+            "status": "error",
+            "error": str(exc),
+            "options": [],
+            "price_insights": None,
+            "best_price": None,
+        }
 
     return {
-        "tracked_flight_id": tracked_id,
-        "currency": currency,
-        "options": options,
-        "best_price": options[0]["price"] if options else None,
+        **result,
+        "origin": origin.upper(),
+        "destination": destination.upper(),
+        "outbound_date": outbound_date,
+        "return_date": return_date,
+        "trip_type": trip_type,
+        "travel_class": travel_class,
     }
 
 
 def get_flight_tools() -> list:
     """Return tools for the Flight Scout agent."""
-    return [scout_flights]
-
-
-async def list_active_tracked_flights() -> list[TrackedFlight]:
-    """Load all active watchlist rows for the daily cron."""
-    factory = get_session_factory()
-    async with factory() as session:
-        result = await session.execute(
-            select(TrackedFlight).where(TrackedFlight.is_active.is_(True))
-        )
-        return list(result.scalars().all())
+    return [search_flights]

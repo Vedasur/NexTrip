@@ -67,9 +67,7 @@ def setup_logging(log_level: str = "INFO") -> None:
         "uvicorn.error",
         "uvicorn.access",
         "fastapi",
-        "sqlalchemy",
         "httpx",
-        "apscheduler",
     ):
         logging.getLogger(name).handlers = [InterceptHandler()]
         logging.getLogger(name).propagate = False

@@ -1,7 +1,7 @@
 [project]
 name = "nextrip-backend"
 version = "0.1.0"
-description = "NexTrip FastAPI backend, LangGraph agents, and scheduler"
+description = "NexTrip FastAPI backend and LangGraph agents"
 authors = [
     { name = "G0rg0ne", email = "reda1999nox@gmail.com" }
 ]
@@ -12,25 +12,19 @@ dependencies = [
     "langchain-openai",
     "langchain-tavily",
     "langchain-core",
+    "langchain-mcp-adapters",
     "fastapi",
     "uvicorn[standard]",
     "pydantic-settings",
     "loguru",
-    "sqlalchemy[asyncio]",
-    "asyncpg",
-    "alembic",
-    "apscheduler",
     "httpx",
-    "fast-flights",
     "psycopg[binary,pool]",
-    "greenlet",
     "python-dotenv",
     "langfuse>=5.3.0",
 ]
 
 [project.scripts]
 nextrip-api = "app.entrypoint:run_api"
-nextrip-scheduler = "app.entrypoint:run_scheduler"
 
 [build-system]
 requires = ["hatchling"]

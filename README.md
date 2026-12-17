@@ -1,10 +1,11 @@
 # NexTrip
 
-LangGraph trip planner and advisor. A supervisor orchestrator talks to the user, keeps a shared trip state, and delegates to three specialists:
+LangGraph trip planner and advisor. A supervisor orchestrator talks to the user, keeps a shared trip state, and delegates to specialists:
 
 1. **Advisor** — destination research via [Tavily](https://tavily.com/) (best time, budget, low season, visa/accessibility, cities, duration, downsides)
 2. **Vacation Planner** — hotels & restaurants via [SerpApi TripAdvisor](https://serpapi.com/tripadvisor-search-api) (budget filter, rating rank)
-3. **Flight Scout** — live options via [`fast-flights`](https://flights.aweird.me/) (Google Flights scraper), plus a Postgres watchlist and daily price snapshots for analytics
+3. **Flight Scout** — live options via [SerpApi Google Flights](https://serpapi.com/google-flights-api) (top N options + `price_insights` / price history)
+4. **Chart Analyst** — charts from flight data via [AntV MCP Server Chart](https://github.com/antvis/mcp-server-chart) (images embedded in the reply)
 
 Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend: **[Open WebUI](https://github.com/open-webui/open-webui)** and an optional **Discord** bot (mentions + DMs).
 
@@ -17,11 +18,11 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 | API | FastAPI + Uvicorn |
 | Config | pydantic-settings |
 | Logging | Loguru (+ InterceptHandler for stdlib/uvicorn/py.warnings; filters harmless OpenAI `parsed` serializer warning) |
-| DB | PostgreSQL, SQLAlchemy async, Alembic |
-| Flight scrape | `fast-flights` (optional Bright Data / SearchApi integration) |
+| Memory | PostgreSQL via LangGraph `AsyncPostgresSaver` (conversation checkpoints only) |
+| Flights | SerpApi `engine=google_flights` (options + price insights) |
 | Research | Tavily Search |
 | Hotels/restaurants | SerpApi `tripadvisor` + `tripadvisor_place` |
-| Cron | APScheduler (daily price scout) |
+| Charts | `@antv/mcp-server-chart` over streamable HTTP (`langchain-mcp-adapters`) |
 | Observability | Langfuse Cloud (prompt management + tracing) |
 | Packaging | uv workspace + Docker Compose |
 | Chat UI | Open WebUI |
@@ -38,23 +39,20 @@ backend/
   Dockerfile
   app/
     main.py                 # FastAPI app + lifespan / checkpointer
-    entrypoint.py           # migrate + api|scheduler entry
+    entrypoint.py           # api entry
     core/                   # settings, logging, Langfuse observability
     agents/                 # supervisor graph + specialists + prompts.py
-    tools/                  # Tavily, TripAdvisor, fast-flights
-    api/v1/                 # OpenAI-compat gateway + flight history APIs
-    db/                     # models, async engine
-    services/               # daily price tracker
-    worker/                 # APScheduler process
-  alembic/                  # migrations
+    tools/                  # Tavily, TripAdvisor, SerpApi flights, chart MCP client
+    api/v1/                 # OpenAI-compat gateway
+chart-mcp/
+  Dockerfile                # AntV mcp-server-chart (streamable HTTP)
 bot/
   pyproject.toml            # nextrip-bot package (slim deps)
   Dockerfile
   nextrip_bot/              # Discord adapter (HTTP client → /v1)
-docker-compose.yml          # postgres, backend, scheduler, open-webui, discord-bot
+docker-compose.yml          # postgres, chart-mcp, backend, open-webui, discord-bot
 .github/workflows/release.yml
 .gitleaks.toml
-agent_prompts.md            # production system prompts to paste into Langfuse
 .env.example
 ```
 
@@ -70,18 +68,11 @@ cp .env.example .env
 uv sync   # installs both workspace members into .venv
 ```
 
-Local API (Postgres must be reachable via `DATABASE_URL` / `DATABASE_URL_SYNC`):
+Local API (Postgres must be reachable via `DATABASE_URL_SYNC` for the LangGraph checkpointer; falls back to in-memory if unavailable):
 
 ```bash
-uv run alembic -c backend/alembic.ini upgrade head
 uv run nextrip-api
 # or: uv run --package nextrip-backend python -m app.entrypoint api
-```
-
-Scheduler only:
-
-```bash
-uv run nextrip-scheduler
 ```
 
 Discord bot only (backend must be reachable at `GATEWAY_BASE_URL`):
@@ -103,11 +94,17 @@ See [`.env.example`](.env.example). Important keys:
 | `OPENAI_BASE_URL` | Optional custom OpenAI-compatible base URL |
 | `OPENAI_TEMPERATURE` | Optional temperature (0-2) for all agents; unset = model default (required for models like `gpt-6.1-terra` that reject custom temperatures) |
 | `TAVILY_API_KEY` | Advisor web research |
-| `SERPAPI_API_KEY` | TripAdvisor hotel/restaurant search |
-| `DATABASE_URL` | Async SQLAlchemy DSN (`postgresql+asyncpg://…`) |
-| `DATABASE_URL_SYNC` | Sync DSN for Alembic + LangGraph checkpointer |
+| `SERPAPI_API_KEY` | TripAdvisor + Google Flights |
+| `DATABASE_URL_SYNC` | Sync DSN for LangGraph Postgres checkpointer |
 | `BACKEND_API_KEY` | Bearer key required by `/v1` (Open WebUI + Discord) |
 | `WEBUI_SECRET_KEY` | Open WebUI JWT signing key (required; generate with `python -c "import secrets; print(secrets.token_hex(32))"`) |
+| `FLIGHT_DEFAULT_CURRENCY` | Default fare currency (default `USD`) |
+| `FLIGHT_DEFAULT_RESULTS` | Default number of flight options (default `10`) |
+| `FLIGHT_DEEP_SEARCH` | SerpApi `deep_search` (default `false`) |
+| `FLIGHT_LOCALE_HL` / `FLIGHT_LOCALE_GL` | Google Flights language / country |
+| `CHART_MCP_ENABLED` | Load AntV chart tools (default `true`) |
+| `CHART_MCP_URL` | Streamable HTTP MCP URL (default `http://chart-mcp:1122/mcp`) |
+| `CHART_MCP_TIMEOUT` | MCP HTTP timeout seconds (default `60`) |
 | `GATEWAY_BASE_URL` | Base URL the Discord bot uses for `/v1` (default `http://backend:8000`) |
 | `DISCORD_ENABLED` | `true` to run the Discord adapter |
 | `DISCORD_BOT_TOKEN` | Discord bot token |
@@ -116,9 +113,6 @@ See [`.env.example`](.env.example). Important keys:
 | `DISCORD_REPLY_IN_THREADS` | Open a thread on channel mentions (default `true`) |
 | `DISCORD_REQUEST_TIMEOUT` | HTTP timeout seconds for `/v1` calls (default `600`) |
 | `DISCORD_STREAM_EDIT_INTERVAL` | Min seconds between Discord message edits while streaming (default `1.5`) |
-| `FLIGHT_SCOUT_CRON_HOUR` | Daily scout hour (UTC, default `6`) |
-| `FLIGHT_SCRAPER_INTEGRATION` | `none` \| `brightdata` \| `searchapi` |
-| `BRIGHTDATA_ZONE` / `SEARCHAPI_API_KEY` | Optional scraper integrations |
 | `LANGFUSE_ENABLED` | `true` to load remote prompts and emit traces |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | Langfuse Cloud project keys |
 | `LANGFUSE_HOST` | Default `https://cloud.langfuse.com` |
@@ -138,10 +132,10 @@ Services:
 | Service | URL / role | Image |
 | --- | --- | --- |
 | `backend` | http://localhost:8000 — agent API + OpenAI-compat `/v1` gateway | `backend/Dockerfile` |
+| `chart-mcp` | http://localhost:1122/mcp — AntV chart generation MCP | `chart-mcp/Dockerfile` |
 | `open-webui` | http://localhost:3000 — chat UI | `ghcr.io/open-webui/open-webui:main` |
 | `discord-bot` | Discord mentions/DMs → `/v1` (no-op exit if `DISCORD_ENABLED=false`) | `bot/Dockerfile` |
-| `scheduler` | daily flight price scout | same as `backend` |
-| `postgres` | localhost:5432 | `postgres:16-alpine` |
+| `postgres` | localhost:5432 — LangGraph conversation checkpoints | `postgres:16-alpine` |
 
 Open WebUI is pre-wired with:
 
@@ -203,7 +197,7 @@ Packages need `packages: write` (granted by the workflow) and, for private image
 
 ## Langfuse (prompts + tracing)
 
-NexTrip loads the four agent system prompts from [Langfuse Cloud](https://cloud.langfuse.com) and traces every graph turn (supervisor, specialists, tools, LLM calls) into one Langfuse **session** per Open WebUI chat (`langfuse_session_id` = thread id).
+NexTrip loads agent system prompts from [Langfuse Cloud](https://cloud.langfuse.com) and traces every graph turn (supervisor, specialists, tools, LLM calls) into one Langfuse **session** per Open WebUI chat (`langfuse_session_id` = thread id).
 
 ### Enable
 
@@ -216,24 +210,25 @@ NexTrip loads the four agent system prompts from [Langfuse Cloud](https://cloud.
    LANGFUSE_HOST=https://cloud.langfuse.com
    LANGFUSE_ENVIRONMENT=development
    ```
-3. Create the five **text** prompts below with label **`production`**.
+3. Create the **text** prompts below with label **`production`**.
 4. Restart the backend. Traces appear under Langfuse → Tracing; prompt versions link to generations via `langfuse_prompt` metadata.
 
 If Langfuse is disabled, unreachable, or a prompt is missing, NexTrip falls back to the local prompt text in `backend/app/agents/prompts.py` and keeps serving requests.
 
 ### Prompts to create in the Langfuse UI
 
-The full production prompts live in **[agent_prompts.md](agent_prompts.md)**, ready to copy and paste. Create five **Text** prompts with label **production**:
+Create six **Text** prompts with label **production**. Local fallbacks (source of truth when Langfuse is off) live in [`backend/app/agents/prompts.py`](backend/app/agents/prompts.py):
 
 | Langfuse name | Variables |
 | --- | --- |
-| `nextrip-supervisor` | `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_watch}}` |
+| `nextrip-supervisor` | `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_search}}`, `{{charts}}` |
 | `nextrip-advisor` | none |
 | `nextrip-planner` | none |
 | `nextrip-flight-scout` | none |
-| `nextrip-responder` | `{{reply_brief}}`, `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_watch}}` |
+| `nextrip-chart-analyst` | none |
+| `nextrip-responder` | `{{reply_brief}}`, `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_search}}`, `{{charts}}` |
 
-In Langfuse, variables use double braces (`{{var}}`). Do not use single `{...}` anywhere else (LangChain would treat it as a variable). The shorter prompts in `backend/app/agents/prompts.py` are only offline fallbacks.
+In Langfuse, variables use double braces (`{{var}}`). Do not use single `{...}` anywhere else (LangChain would treat it as a variable).
 
 ### What a trace looks like
 
@@ -255,11 +250,10 @@ When `stream: true`, the backend streams OpenAI-style SSE via LangGraph `astream
 The Discord bot calls the same endpoint with `stream: true`. It posts a live status message (agent/tool progress from the think block), then streams the final answer into follow-up message(s) with throttled edits (`DISCORD_STREAM_EDIT_INTERVAL`).
 
 Thread / memory: prefers `x-chat-id` or `X-OpenWebUI-Chat-Id`, then body `chat_id`, then a hash of the user id + first user message. Discord sends the Discord thread/DM channel id as `x-chat-id`. Optional `x-user-id` / `x-source` headers label the Langfuse session. State is checkpointed in Postgres when available.
-### Health & flights
+
+### Health
 
 - `GET /health`
-- `GET /api/v1/flights/tracked?active_only=true` — watchlist
-- `GET /api/v1/flights/{id}/history` — daily price snapshots
 
 Interactive docs: http://localhost:8000/docs
 
@@ -267,17 +261,32 @@ Interactive docs: http://localhost:8000/docs
 
 ```text
 User → Supervisor (classify + update trip facts)
-         ├─ Advisor      → Tavily → DestinationBrief → Supervisor
-         ├─ Planner      → SerpApi → StayPlan → Supervisor
-         └─ Flight Scout → fast-flights + upsert watchlist → Supervisor
-Supervisor → finish → Responder (plain-text reply, streamed) → user
+         ├─ Advisor       → Tavily → DestinationBrief → Supervisor
+         ├─ Planner       → SerpApi TripAdvisor → StayPlan → Supervisor
+         ├─ Flight Scout  → SerpApi google_flights → FlightSearchResult → Supervisor
+         └─ Chart Analyst → AntV MCP charts → ChartGallery → Supervisor
+Supervisor → finish → Responder (plain-text reply + markdown images) → user
 ```
 
-Shared `TripState` carries origin/destination/dates/budget plus the latest specialist briefs so the orchestrator does not re-ask known facts. The supervisor writes a reply brief in `reasoning`; the responder turns it into the final message.
+Shared `TripState` carries origin/destination/dates/trip_type/travel_class/budget plus the latest specialist briefs so the orchestrator does not re-ask known facts. The supervisor writes a reply brief in `reasoning`; the responder turns it into the final message.
 
-Flight Scout also inserts/updates `tracked_flights`. The scheduler container re-queries those routes each day and writes idempotent rows into `flight_price_snapshots` for later analytics.
+### Flight search requirements
 
-**Note:** `fast-flights` scrapes Google Flights. Datacenter IPs may get blocked; set `FLIGHT_SCRAPER_INTEGRATION=brightdata` or `searchapi` if that happens.
+Before searching, the supervisor (and the `search_flights` tool as a safety net) require:
+
+- origin + destination (IATA preferred)
+- outbound date (`YYYY-MM-DD`)
+- trip type (`one-way` or `round-trip`)
+- travel class (`economy`, `premium-economy`, `business`, or `first`)
+- return date when the trip is round-trip
+
+Optional defaults: adults=1, children=0, stops=any, currency from settings, **max_results=10** (the traveler can ask for a different count). If anything required is missing, the agent asks instead of calling SerpApi.
+
+Price history comes from SerpApi `price_insights` on the same search — there is no local flight watchlist or daily cron.
+
+### Charts
+
+After a flight search is in state, the traveler can ask for a chart (for example price history over time). The chart analyst calls AntV MCP tools and stores image URLs; the responder embeds them as `![title](url)`.
 
 ## Recent changes
 

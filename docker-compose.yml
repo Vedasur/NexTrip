@@ -15,6 +15,14 @@ services:
       timeout: 5s
       retries: 10
 
+  chart-mcp:
+    build:
+      context: ./chart-mcp
+      dockerfile: Dockerfile
+    ports:
+      - "1122:1122"
+    restart: unless-stopped
+
   backend:
     build:
       context: .
@@ -22,30 +30,16 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://nextrip:nextrip@postgres:5432/nextrip
       DATABASE_URL_SYNC: postgresql://nextrip:nextrip@postgres:5432/nextrip
+      CHART_MCP_URL: http://chart-mcp:1122/mcp
     ports:
       - "8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
-    command: ["python", "-m", "app.entrypoint", "api"]
-
-  scheduler:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgresql+asyncpg://nextrip:nextrip@postgres:5432/nextrip
-      DATABASE_URL_SYNC: postgresql://nextrip:nextrip@postgres:5432/nextrip
-    depends_on:
-      postgres:
-        condition: service_healthy
-      backend:
+      chart-mcp:
         condition: service_started
-    command: ["python", "-m", "app.entrypoint", "scheduler"]
+    command: ["python", "-m", "app.entrypoint", "api"]
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:main

@@ -64,34 +64,70 @@ class FlightOption(BaseModel):
     duration_minutes: int | None = None
     departure_time: str | None = None
     arrival_time: str | None = None
+    flight_numbers: list[str] = Field(default_factory=list)
 
 
-class FlightWatchSummary(BaseModel):
-    tracked_flight_id: int | None = None
-    origin: str
-    destination: str
-    depart_date: str
+class PriceHistoryPoint(BaseModel):
+    date: str
+    price: float
+
+
+class PriceInsights(BaseModel):
+    lowest_price: float | None = None
+    price_level: str | None = None
+    typical_price_range: list[float] | None = None
+    price_history: list[PriceHistoryPoint] = Field(default_factory=list)
+
+
+class FlightSearchResult(BaseModel):
+    origin: str = ""
+    destination: str = ""
+    outbound_date: str = ""
     return_date: str | None = None
+    trip_type: str | None = None
+    travel_class: str | None = None
     currency: str = "USD"
     best_price: float | None = None
     options: list[FlightOption] = Field(default_factory=list)
+    price_insights: PriceInsights | None = None
+    missing_params: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class ChartArtifact(BaseModel):
+    chart_type: str = Field(description="MCP tool / chart kind used")
+    title: str
+    image_url: str
+    caption: str = ""
+
+
+class ChartGallery(BaseModel):
+    charts: list[ChartArtifact] = Field(default_factory=list)
     note: str = ""
 
 
 class RouterDecision(BaseModel):
     """Supervisor routing decision."""
 
-    next_agent: Literal["advisor", "planner", "flight_scout", "finish"]
+    next_agent: Literal[
+        "advisor", "planner", "flight_scout", "chart_analyst", "finish"
+    ]
     reasoning: str = Field(
         description=(
             "Task brief for the specialist when routing to advisor/planner/"
-            "flight_scout; reply brief for the responder when finishing."
+            "flight_scout/chart_analyst; reply brief for the responder when finishing."
         )
     )
     origin: str | None = None
     destination: str | None = None
     depart_date: str | None = None
     return_date: str | None = None
+    trip_type: Literal["one-way", "round-trip"] | None = None
+    travel_class: (
+        Literal["economy", "premium-economy", "business", "first"] | None
+    ) = None
+    stops: Literal["any", "nonstop", "1-or-fewer", "2-or-fewer"] | None = None
+    max_results: int | None = None
     travelers: int | None = None
     budget_total: float | None = None
     currency: str | None = None

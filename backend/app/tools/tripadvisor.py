@@ -9,28 +9,10 @@ import httpx
 from langchain_core.tools import tool
 from loguru import logger
 
-from app.core.config import get_settings
-
-SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
+from app.tools.serpapi import serpapi_get
 
 _PLACE_TYPES = {"hotels": "ACCOMMODATION", "restaurants": "EATERY"}
 _DETAILS_TIMEOUT_SECONDS = 25.0
-
-
-def _serpapi_get(params: dict[str, Any], timeout: float = 60.0) -> dict[str, Any]:
-    settings = get_settings()
-    payload = {
-        **params,
-        "api_key": settings.serpapi_api_key.get_secret_value(),
-    }
-    with httpx.Client(timeout=timeout) as client:
-        response = client.get(SERPAPI_ENDPOINT, params=payload)
-        if response.is_error:
-            # httpx error messages embed the request URL, which carries api_key.
-            raise RuntimeError(
-                f"SerpApi {params.get('engine')} returned HTTP {response.status_code}"
-            )
-        return response.json()
 
 
 def _search_places(
@@ -39,7 +21,7 @@ def _search_places(
     limit: int = 10,
 ) -> list[dict[str, Any]]:
     ssrc = "h" if category == "hotels" else "r"
-    data = _serpapi_get(
+    data = serpapi_get(
         {
             "engine": "tripadvisor",
             "q": query,
@@ -78,7 +60,7 @@ def _search_places(
 
 
 def _place_details(place_id: int | str) -> dict[str, Any]:
-    data = _serpapi_get(
+    data = serpapi_get(
         {
             "engine": "tripadvisor_place",
             "place_id": place_id,

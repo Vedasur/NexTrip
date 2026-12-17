@@ -19,7 +19,16 @@ from app.agents.state import TripState, state_snapshot
 async def supervisor_node(
     state: TripState,
     config: RunnableConfig,
-) -> Command[Literal["advisor", "planner", "flight_scout", "responder", "__end__"]]:
+) -> Command[
+    Literal[
+        "advisor",
+        "planner",
+        "flight_scout",
+        "chart_analyst",
+        "responder",
+        "__end__",
+    ]
+]:
     """Classify the latest user intent and route to a specialist or finish."""
     template = load_supervisor_prompt()
     model = get_chat_model().with_structured_output(RouterDecision)
@@ -32,7 +41,10 @@ async def supervisor_node(
                 "trip_state": state_snapshot(state),
                 "advisor_brief": str(state.get("advisor_brief")),
                 "stay_plan": str(state.get("stay_plan")),
-                "flight_watch": str(state.get("flight_watch")),
+                "flight_search": str(state.get("flight_search")),
+                # Legacy alias: older Langfuse prompts still use {{flight_watch}}.
+                "flight_watch": str(state.get("flight_search")),
+                "charts": str(state.get("charts")),
             },
             config=config,
         )
@@ -44,7 +56,8 @@ async def supervisor_node(
                     AIMessage(
                         content=(
                             "I hit a routing issue. Tell me whether you want "
-                            "destination advice, hotels/restaurants, or flights."
+                            "destination advice, hotels/restaurants, flights, "
+                            "or a chart."
                         )
                     )
                 ]
@@ -64,6 +77,14 @@ async def supervisor_node(
         updates["depart_date"] = decision.depart_date
     if decision.return_date:
         updates["return_date"] = decision.return_date
+    if decision.trip_type:
+        updates["trip_type"] = decision.trip_type
+    if decision.travel_class:
+        updates["travel_class"] = decision.travel_class
+    if decision.stops:
+        updates["stops"] = decision.stops
+    if decision.max_results is not None:
+        updates["max_results"] = decision.max_results
     if decision.travelers is not None:
         updates["travelers"] = decision.travelers
     if decision.budget_total is not None:
