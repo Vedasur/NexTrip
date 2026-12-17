@@ -14,6 +14,8 @@ class TripState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     origin: NotRequired[str | None]
     destination: NotRequired[str | None]
+    origin_airport: NotRequired[str | None]
+    destination_airport: NotRequired[str | None]
     depart_date: NotRequired[str | None]
     return_date: NotRequired[str | None]
     trip_type: NotRequired[str | None]
@@ -38,6 +40,8 @@ def state_snapshot(state: TripState) -> str:
     """Compact trip-fact summary for supervisor / responder prompts."""
     return (
         f"origin={state.get('origin')}, destination={state.get('destination')}, "
+        f"origin_airport={state.get('origin_airport')}, "
+        f"destination_airport={state.get('destination_airport')}, "
         f"depart_date={state.get('depart_date')}, return_date={state.get('return_date')}, "
         f"trip_type={state.get('trip_type')}, travel_class={state.get('travel_class')}, "
         f"stops={state.get('stops')}, max_results={state.get('max_results')}, "

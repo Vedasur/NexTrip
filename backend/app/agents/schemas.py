@@ -79,6 +79,23 @@ class PriceInsights(BaseModel):
     price_history: list[PriceHistoryPoint] = Field(default_factory=list)
 
 
+class AirportOption(BaseModel):
+    iata: str
+    name: str
+    city: str = ""
+    country: str = ""
+
+
+class AirportChoice(BaseModel):
+    role: Literal["origin", "destination"]
+    query: str = ""
+    options: list[AirportOption] = Field(default_factory=list)
+    all_airports_code: str = Field(
+        default="",
+        description="Comma-separated IATA codes to search all listed airports",
+    )
+
+
 class FlightSearchResult(BaseModel):
     origin: str = ""
     destination: str = ""
@@ -90,6 +107,13 @@ class FlightSearchResult(BaseModel):
     best_price: float | None = None
     options: list[FlightOption] = Field(default_factory=list)
     price_insights: PriceInsights | None = None
+    airport_choices: list[AirportChoice] = Field(
+        default_factory=list,
+        description=(
+            "When resolve_airport returns multiple/ambiguous airports, "
+            "list choices here instead of searching so the traveler can pick."
+        ),
+    )
     missing_params: list[str] = Field(default_factory=list)
     note: str = ""
 
@@ -120,6 +144,14 @@ class RouterDecision(BaseModel):
     )
     origin: str | None = None
     destination: str | None = None
+    origin_airport: str | None = Field(
+        default=None,
+        description="Resolved IATA code(s) for origin, e.g. CDG or CDG,ORY",
+    )
+    destination_airport: str | None = Field(
+        default=None,
+        description="Resolved IATA code(s) for destination, e.g. LIS or JFK,LGA",
+    )
     depart_date: str | None = None
     return_date: str | None = None
     trip_type: Literal["one-way", "round-trip"] | None = None

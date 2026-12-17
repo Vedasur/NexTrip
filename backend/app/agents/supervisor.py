@@ -73,6 +73,10 @@ async def supervisor_node(
         updates["origin"] = decision.origin
     if decision.destination:
         updates["destination"] = decision.destination
+    if decision.origin_airport:
+        updates["origin_airport"] = decision.origin_airport
+    if decision.destination_airport:
+        updates["destination_airport"] = decision.destination_airport
     if decision.depart_date:
         updates["depart_date"] = decision.depart_date
     if decision.return_date:

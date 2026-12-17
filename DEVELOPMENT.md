@@ -1,5 +1,82 @@
 # DEVELOPMENT
 
+## [2026-12-17 23:25] - FEATURE
+
+### Changes
+- Bundled an OurAirports-derived IATA dataset (`backend/app/data/airports.csv`, ~4k scheduled-service airports) plus a stdlib refresh script `backend/scripts/build_airports.py`.
+- Added `resolve_airport` tool (`backend/app/tools/airports.py`) with exact IATA / city / substring / fuzzy matching and statuses: resolved, multiple_airports, ambiguous_city, not_found.
+- Flight Scout resolves city/airport names before searching; multi-airport cities prompt a numbered choice (or “all” via comma-separated codes). `search_flights` validates IATA codes and accepts multi-code origins/destinations.
+- Trip state keeps human-readable `origin`/`destination` and stores codes in `origin_airport`/`destination_airport`. `FlightSearchResult.airport_choices` carries the picker payload.
+- Updated supervisor, flight-scout, and responder fallback prompts for airport resolution and selection UX.
+
+### Files Modified
+- `backend/scripts/build_airports.py`
+- `backend/app/data/airports.csv`
+- `backend/app/tools/airports.py`
+- `backend/app/tools/flights.py`
+- `backend/app/agents/state.py`
+- `backend/app/agents/schemas.py`
+- `backend/app/agents/supervisor.py`
+- `backend/app/agents/flight_scout.py`
+- `backend/app/agents/prompts.py`
+- `bot/nextrip_bot/discord_bot.py`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Travelers ask for flights by city name, not IATA codes. Embedding a lookup list and a resolve tool lets the bot pick (or help pick) the right airport without inventing codes.
+
+### Breaking Changes
+None for API consumers. If Langfuse is enabled, update `nextrip-supervisor`, `nextrip-flight-scout`, and `nextrip-responder` prompts in the Langfuse UI to match the new local fallbacks — otherwise the old production prompts keep being served.
+
+### Next Steps
+- Optionally add metro-area aliases (e.g. map “New York” → JFK,LGA,EWR including Newark).
+- Sync Langfuse production prompts with the new airport-resolution text.
+
+## [2026-12-17 23:15] - BUGFIX
+
+### Changes
+- Discord bot now converts Markdown pipe tables in answers into aligned monospace code blocks (`_tables_to_codeblocks`), stripping `**`/`__`/backtick markup from cells.
+- A run of `|...|` lines is only treated as a table once it contains a `|---|` separator row; fenced code blocks are left untouched.
+- Applied to every answer send/edit path (live streaming edits, finalized chunks, `_send_chunks`), capped at Discord's 2000-char message limit.
+
+### Files Modified
+- `bot/nextrip_bot/discord_bot.py`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Discord doesn't render Markdown tables, so responder answers with tables (e.g. flight/hotel comparisons) showed raw pipes and dashes. This is a bot-side safety net; Open WebUI still receives real tables.
+
+### Breaking Changes
+None.
+
+### Next Steps
+- Pass `x-source` into the graph and tell the responder to avoid tables (and use bare image URLs instead of `![...](...)`) for Discord.
+- While streaming, a table can briefly show raw until its separator row arrives.
+
+## [2026-12-17 23:10] - FEATURE
+
+### Changes
+- Added a Discord `/help` slash command (ephemeral embed) describing NexTrip's specialists, how to interact (mention → thread, DMs, in-thread follow-ups), example prompts, and flight-search required parameters.
+- Bare `help` / `/help` / `!help` messages (via mention or DM) get the same embed without an LLM call.
+- Slash commands are synced in `setup_hook`; `/help` respects the guild/channel allowlists.
+- Refactored `_allowed` into a reusable `_location_allowed(guild, channel)`.
+
+### Files Modified
+- `bot/nextrip_bot/discord_bot.py`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Users had no discoverable way to learn what the bot can do or how to talk to it.
+
+### Breaking Changes
+None. The invite URL now needs the `applications.commands` scope (and Embed Links) for `/help` to appear; re-invite the bot if it was added without it. Global command sync can take a few minutes to show up.
+
+### Dependencies
+None.
+
 ## [2026-12-17 21:50] - FEATURE
 
 ### Changes

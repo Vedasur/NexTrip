@@ -37,12 +37,16 @@ uv.lock                     # shared lockfile
 backend/
   pyproject.toml            # nextrip-backend package
   Dockerfile
+  scripts/
+    build_airports.py       # refresh OurAirports → app/data/airports.csv
   app/
     main.py                 # FastAPI app + lifespan / checkpointer
     entrypoint.py           # api entry
     core/                   # settings, logging, Langfuse observability
     agents/                 # supervisor graph + specialists + prompts.py
-    tools/                  # Tavily, TripAdvisor, SerpApi flights, chart MCP client
+    tools/                  # Tavily, TripAdvisor, airports, SerpApi flights, chart MCP
+    data/
+      airports.csv          # bundled IATA list (scheduled-service airports)
     api/v1/                 # OpenAI-compat gateway
 chart-mcp/
   Dockerfile                # AntV mcp-server-chart (streamable HTTP)
@@ -172,10 +176,17 @@ Manage existing accounts under Admin Panel → Users (change role, approve `pend
 
 1. Create an application at [Discord Developer Portal](https://discord.com/developers/applications) → Bot → copy the token into `DISCORD_BOT_TOKEN`.
 2. Enable the privileged **Message Content Intent** under Bot → Privileged Gateway Intents.
-3. Invite the bot with scope `bot` and permissions: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read Message History.
+3. Invite the bot with scopes `bot` **and `applications.commands`** (needed for `/help`) and permissions: View Channels, Send Messages, Send Messages in Threads, Create Public Threads, Read Message History, Embed Links.
 4. In `.env` set `DISCORD_ENABLED=true` and restart `discord-bot` (`docker compose up -d discord-bot`).
 
 Usage: mention the bot in a channel (it opens a thread and keeps that conversation as one LangGraph thread), continue chatting in the thread without mentioning, or DM the bot. While the agents work, the bot edits a status message with live progress, then streams the final answer.
+
+Commands:
+
+| Command | What it does |
+| --- | --- |
+| `/help` | Slash command (synced at startup; reply visible only to you) explaining NexTrip's features, how to interact with it, and example prompts |
+| `@NexTrip help` / DM `help` | Same help embed as a plain message (no LLM call) |
 
 ## Release / CI
 
@@ -230,6 +241,8 @@ Create six **Text** prompts with label **production**. Local fallbacks (source o
 
 In Langfuse, variables use double braces (`{{var}}`). Do not use single `{...}` anywhere else (LangChain would treat it as a variable).
 
+When you change local fallbacks in `prompts.py`, also paste the new text into the matching Langfuse prompts (`nextrip-supervisor`, `nextrip-flight-scout`, `nextrip-responder` at minimum for airport resolution). Otherwise Langfuse keeps serving the older production versions and the new behavior will not apply while `LANGFUSE_ENABLED=true`.
+
 ### What a trace looks like
 
 Each `POST /v1/chat/completions` creates a run named `nextrip-turn` with tags `nextrip` plus the channel (`open-webui` or `discord` from `x-source`). Nested spans cover the supervisor routing call and any specialist ReAct loops (LLM + tools). Sessions group by chat thread; user id comes from `x-user-id` / `X-OpenWebUI-User-Id`.
@@ -247,7 +260,7 @@ When `stream: true`, the backend streams OpenAI-style SSE via LangGraph `astream
 1. A collapsible `<think>…</think>` block with live progress (which agent is running, tool queries, short result summaries). Open WebUI renders this as a reasoning section.
 2. The final answer token-by-token from the **responder** node (plain text, not structured JSON).
 
-The Discord bot calls the same endpoint with `stream: true`. It posts a live status message (agent/tool progress from the think block), then streams the final answer into follow-up message(s) with throttled edits (`DISCORD_STREAM_EDIT_INTERVAL`).
+The Discord bot calls the same endpoint with `stream: true`. It posts a live status message (agent/tool progress from the think block), then streams the final answer into follow-up message(s) with throttled edits (`DISCORD_STREAM_EDIT_INTERVAL`). Discord can't render Markdown tables, so the bot rewrites any pipe table in the answer into an aligned monospace code block before sending (existing code blocks are left untouched).
 
 Thread / memory: prefers `x-chat-id` or `X-OpenWebUI-Chat-Id`, then body `chat_id`, then a hash of the user id + first user message. Discord sends the Discord thread/DM channel id as `x-chat-id`. Optional `x-user-id` / `x-source` headers label the Langfuse session. State is checkpointed in Postgres when available.
 
@@ -263,24 +276,32 @@ Interactive docs: http://localhost:8000/docs
 User → Supervisor (classify + update trip facts)
          ├─ Advisor       → Tavily → DestinationBrief → Supervisor
          ├─ Planner       → SerpApi TripAdvisor → StayPlan → Supervisor
-         ├─ Flight Scout  → SerpApi google_flights → FlightSearchResult → Supervisor
+         ├─ Flight Scout  → resolve_airport + SerpApi google_flights → FlightSearchResult → Supervisor
          └─ Chart Analyst → AntV MCP charts → ChartGallery → Supervisor
 Supervisor → finish → Responder (plain-text reply + markdown images) → user
 ```
 
-Shared `TripState` carries origin/destination/dates/trip_type/travel_class/budget plus the latest specialist briefs so the orchestrator does not re-ask known facts. The supervisor writes a reply brief in `reasoning`; the responder turns it into the final message.
+Shared `TripState` carries origin/destination (place names), origin_airport/destination_airport (resolved IATA codes), dates/trip_type/travel_class/budget plus the latest specialist briefs so the orchestrator does not re-ask known facts. The supervisor writes a reply brief in `reasoning`; the responder turns it into the final message.
 
 ### Flight search requirements
 
 Before searching, the supervisor (and the `search_flights` tool as a safety net) require:
 
-- origin + destination (IATA preferred)
+- origin + destination as city, airport, or region names (travelers do **not** need IATA codes)
 - outbound date (`YYYY-MM-DD`)
 - trip type (`one-way` or `round-trip`)
 - travel class (`economy`, `premium-economy`, `business`, or `first`)
 - return date when the trip is round-trip
 
-Optional defaults: adults=1, children=0, stops=any, currency from settings, **max_results=10** (the traveler can ask for a different count). If anything required is missing, the agent asks instead of calling SerpApi.
+**Airport resolution:** Flight Scout calls `resolve_airport` against the bundled OurAirports-derived list ([`backend/app/data/airports.csv`](backend/app/data/airports.csv)) before searching. One clear match searches immediately. Several airports in the same city (e.g. Paris → CDG, ORY) or the same name in multiple countries (London UK vs Canada) are returned as `airport_choices`; the responder lists them numbered and offers an “all airports” option. Google Flights accepts comma-separated codes (`CDG,ORY`). Resolved codes are stored in `origin_airport` / `destination_airport` so place names stay human-readable for other specialists.
+
+Refresh the dataset (stdlib only, no new deps):
+
+```bash
+uv run --package nextrip-backend python backend/scripts/build_airports.py
+```
+
+Optional defaults: adults=1, children=0, stops=any, currency from settings, **max_results=10** (the traveler can ask for a different count). If anything required is missing, the agent asks instead of calling SerpApi. Unknown IATA codes return `invalid_airport` without hitting SerpApi.
 
 Price history comes from SerpApi `price_insights` on the same search — there is no local flight watchlist or daily cron.
 

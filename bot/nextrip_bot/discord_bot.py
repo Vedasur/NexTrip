@@ -11,11 +11,13 @@ from typing import Literal
 
 import discord
 import httpx
+from discord import app_commands
 from loguru import logger
 
 from nextrip_bot.config import BotSettings, get_settings
 
 _DISCORD_CHUNK_LIMIT = 1900
+_DISCORD_MESSAGE_MAX = 2000
 _STATUS_MAX_LINES = 8
 _CURSOR = "▌"
 _APOLOGY = "Sorry, something went wrong while planning your trip."
@@ -23,6 +25,67 @@ _INTERRUPT_NOTE = "\n\n_(Reply interrupted — try again.)_"
 
 StreamEventKind = Literal["progress", "token"]
 StreamEvent = tuple[StreamEventKind, str]
+
+
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_CELL_MARKUP = re.compile(r"\*\*|__|`")
+
+
+def _render_table(rows: list[str]) -> str:
+    """Render Markdown pipe-table rows as an aligned monospace code block."""
+    cells = [
+        [_CELL_MARKUP.sub("", c).strip() for c in row.strip().strip("|").split("|")]
+        for row in rows
+        if not _TABLE_SEP.match(row)
+    ]
+    ncols = max(len(r) for r in cells)
+    widths = [max((len(r[i]) if i < len(r) else 0) for r in cells) for i in range(ncols)]
+    lines = [
+        "  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in cells
+    ]
+    return "```\n" + "\n".join(lines) + "\n```"
+
+
+def _tables_to_codeblocks(text: str) -> str:
+    """Convert Markdown pipe tables (unsupported by Discord) into code blocks.
+
+    A run of `|...|` lines only counts as a table once it contains a header
+    separator row (`|---|---|`); fenced code blocks are left untouched.
+    """
+    if "|" not in text:
+        return text
+    out: list[str] = []
+    block: list[str] = []
+    in_fence = False
+
+    def flush() -> None:
+        if not block:
+            return
+        if any(_TABLE_SEP.match(r) for r in block):
+            out.append(_render_table(block))
+        else:
+            out.extend(block)
+        block.clear()
+
+    for line in text.split("\n"):
+        if line.lstrip().startswith("```"):
+            flush()
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if not in_fence and (_TABLE_ROW.match(line) or (block and _TABLE_SEP.match(line))):
+            block.append(line)
+            continue
+        flush()
+        out.append(line)
+    flush()
+    return "\n".join(out)
+
+
+def _for_discord(text: str, limit: int = _DISCORD_CHUNK_LIMIT) -> str:
+    """Prepare answer text for a single Discord message (tables converted)."""
+    return _tables_to_codeblocks(text[:limit])[:_DISCORD_MESSAGE_MAX]
 
 
 def _chunk_reply(text: str, limit: int = _DISCORD_CHUNK_LIMIT) -> list[str]:
@@ -83,6 +146,73 @@ def _thread_name(prompt: str) -> str:
 
 def _strip_bot_mention(content: str, bot_id: int) -> str:
     return re.sub(rf"<@!?{bot_id}>", "", content).strip()
+
+
+_HELP_WORDS = frozenset({"help", "/help", "!help"})
+
+
+def _is_help_request(prompt: str) -> bool:
+    """True when the message is just a bare help request (e.g. `@NexTrip help`)."""
+    return prompt.strip().lower().rstrip("?!. ") in _HELP_WORDS
+
+
+def build_help_embed() -> discord.Embed:
+    """Build the embed describing NexTrip's features and how to use the bot."""
+    embed = discord.Embed(
+        title="NexTrip — your trip planner & advisor",
+        description=(
+            "Tell me about a trip in plain English and a team of specialists "
+            "will research it for you. I remember the conversation, so you can "
+            "refine your plans step by step."
+        ),
+        color=discord.Color.blurple(),
+    )
+    embed.add_field(
+        name="What I can do",
+        value=(
+            "🧭 **Destination advice** — best time to go, budget, low season, "
+            "visa/accessibility, which cities, how long to stay, downsides\n"
+            "🏨 **Hotels & restaurants** — TripAdvisor results filtered by budget "
+            "and ranked by rating\n"
+            "✈️ **Flights** — live Google Flights options plus price insights "
+            "and price history\n"
+            "📊 **Charts** — visualize flight prices and trends"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="How to talk to me",
+        value=(
+            "• **In a server:** mention me, e.g. `@NexTrip ...`. I'll open a "
+            "thread — keep chatting there, no mention needed.\n"
+            "• **In DMs:** just send a message.\n"
+            "• `/help` or `@NexTrip help` shows this message."
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Example prompts",
+        value=(
+            "• `When is the best time to visit Japan on a budget?`\n"
+            "• `Find 4-star hotels in Lisbon under €120/night`\n"
+            "• `Round-trip flights Paris → Tokyo, Oct 3–17, economy, max 1 stop`\n"
+            "• `Chart those flight prices over time`"
+        ),
+        inline=False,
+    )
+    embed.add_field(
+        name="Tips",
+        value=(
+            "• For flights I need: origin, destination (city or airport names are "
+            "fine — I'll help pick the right airport), outbound date, trip type "
+            "(one-way/round-trip), travel class, and return date if round-trip — "
+            "I'll ask if something is missing.\n"
+            "• Replies can take a bit; I post live progress while the "
+            "specialists work."
+        ),
+        inline=False,
+    )
+    return embed
 
 
 def _normalize_progress_line(content: str) -> str | None:
@@ -347,7 +477,7 @@ class _DiscordReplyStreamer:
 
         if self._answer_msg is None:
             self._answer_msg = await self._target.send(
-                display[:_DISCORD_CHUNK_LIMIT] or _CURSOR,
+                _for_discord(display) or _CURSOR,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             self._last_answer_edit = time.monotonic()
@@ -356,7 +486,7 @@ class _DiscordReplyStreamer:
 
         try:
             await self._answer_msg.edit(
-                content=display[:_DISCORD_CHUNK_LIMIT],
+                content=_for_discord(display),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             self._last_answer_edit = time.monotonic()
@@ -369,13 +499,13 @@ class _DiscordReplyStreamer:
         body = text or "…"
         if self._answer_msg is None:
             await self._target.send(
-                body[:_DISCORD_CHUNK_LIMIT],
+                _for_discord(body),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         else:
             try:
                 await self._answer_msg.edit(
-                    content=body[:_DISCORD_CHUNK_LIMIT],
+                    content=_for_discord(body),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
             except Exception:
@@ -396,8 +526,21 @@ class NexTripDiscordClient(discord.Client):
         self.gateway = GatewayClient(settings)
         self._locks: dict[str, asyncio.Lock] = {}
         self._locks_guard = asyncio.Lock()
+        self.tree = app_commands.CommandTree(self)
+        self.tree.add_command(
+            app_commands.Command(
+                name="help",
+                description="Learn what NexTrip can do and how to talk to it",
+                callback=self._on_help_command,
+            )
+        )
 
     async def setup_hook(self) -> None:
+        try:
+            synced = await self.tree.sync()
+            logger.info("Synced {} Discord slash command(s)", len(synced))
+        except Exception:
+            logger.exception("Failed to sync Discord slash commands")
         logger.info("Discord client setup complete")
 
     async def close(self) -> None:
@@ -416,25 +559,45 @@ class NexTripDiscordClient(discord.Client):
             return lock
 
     def _allowed(self, message: discord.Message) -> bool:
+        return self._location_allowed(message.guild, message.channel)
+
+    def _location_allowed(
+        self,
+        guild: discord.Guild | None,
+        channel: object | None,
+    ) -> bool:
         guild_allow = self.settings.discord_guild_allowlist
         channel_allow = self.settings.discord_channel_allowlist
 
-        if isinstance(message.channel, discord.DMChannel):
+        if channel is None or isinstance(channel, discord.DMChannel):
             return True
 
-        if message.guild is not None and guild_allow:
-            if message.guild.id not in guild_allow:
+        if guild is not None and guild_allow:
+            if guild.id not in guild_allow:
                 return False
 
         parent_id: int | None = None
-        if isinstance(message.channel, discord.Thread):
-            parent_id = message.channel.parent_id
-        elif isinstance(message.channel, discord.abc.GuildChannel):
-            parent_id = message.channel.id
+        if isinstance(channel, discord.Thread):
+            parent_id = channel.parent_id
+        elif isinstance(channel, discord.abc.GuildChannel):
+            parent_id = channel.id
 
         if channel_allow and parent_id is not None and parent_id not in channel_allow:
             return False
         return True
+
+    async def _on_help_command(self, interaction: discord.Interaction) -> None:
+        """Handle the `/help` slash command (replies only to the caller)."""
+        if not self._location_allowed(interaction.guild, interaction.channel):
+            await interaction.response.send_message(
+                "NexTrip isn't enabled in this channel.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_message(
+            embed=build_help_embed(),
+            ephemeral=True,
+        )
 
     def _should_respond(self, message: discord.Message) -> bool:
         if self.user is None:
@@ -464,6 +627,17 @@ class NexTripDiscordClient(discord.Client):
 
         prompt = _strip_bot_mention(message.content or "", self.user.id)
         if not prompt:
+            return
+
+        if _is_help_request(prompt):
+            try:
+                await message.reply(
+                    embed=build_help_embed(),
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except Exception:
+                logger.exception("Failed to send Discord help message")
             return
 
         try:
@@ -549,7 +723,7 @@ class NexTripDiscordClient(discord.Client):
         chunks = _chunk_reply(text)
         for chunk in chunks:
             await target.send(
-                chunk,
+                _for_discord(chunk),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
 
@@ -583,6 +757,7 @@ def run(settings: BotSettings | None = None) -> None:
 __all__ = [
     "GatewayClient",
     "NexTripDiscordClient",
+    "build_help_embed",
     "run",
     "_chunk_reply",
 ]

@@ -9,6 +9,7 @@ from langchain_core.tools import tool
 from loguru import logger
 
 from app.core.config import get_settings
+from app.tools.airports import is_known_iata, resolve_airport
 from app.tools.serpapi import serpapi_get
 
 TripType = Literal["one-way", "round-trip"]
@@ -30,13 +31,23 @@ _STOPS_TO_SERPAPI = {
 }
 
 _REQUIRED_LABELS = {
-    "origin": "origin airport (IATA code, e.g. CDG)",
-    "destination": "destination airport (IATA code, e.g. LIS)",
+    "origin": "origin city or airport",
+    "destination": "destination city or airport",
     "outbound_date": "outbound date (YYYY-MM-DD)",
     "trip_type": "trip type (one-way or round-trip)",
     "travel_class": "travel class (economy, premium-economy, business, or first)",
     "return_date": "return date (YYYY-MM-DD) for round-trip",
 }
+
+
+def _normalize_airport_codes(value: str) -> tuple[str, list[str]]:
+    """Uppercase/strip a single code or comma-separated codes; return joined + list."""
+    codes = [part.strip().upper() for part in value.split(",") if part.strip()]
+    return ",".join(codes), codes
+
+
+def _invalid_airport_codes(codes: list[str]) -> list[str]:
+    return [code for code in codes if not is_known_iata(code)]
 
 
 def _missing_parameters(
@@ -167,11 +178,13 @@ def search_flights_raw(
     settings = get_settings()
     currency = (currency or settings.flight_default_currency).upper()
     limit = max_results if max_results is not None else settings.flight_default_results
+    origin_codes, _ = _normalize_airport_codes(origin)
+    destination_codes, _ = _normalize_airport_codes(destination)
 
     params: dict[str, Any] = {
         "engine": "google_flights",
-        "departure_id": origin.upper(),
-        "arrival_id": destination.upper(),
+        "departure_id": origin_codes,
+        "arrival_id": destination_codes,
         "outbound_date": outbound_date,
         "type": _TRIP_TYPE_TO_SERPAPI[trip_type],
         "travel_class": _TRAVEL_CLASS_TO_SERPAPI[travel_class],
@@ -241,9 +254,13 @@ def search_flights(
     If any required field is missing, returns status=missing_parameters instead
     of calling SerpApi — ask the traveler for those fields.
 
+    Resolve city names with resolve_airport first; pass IATA codes here.
+    origin/destination may be a single code (CDG) or comma-separated codes
+    (CDG,ORY) to search several airports at once.
+
     Args:
-        origin: IATA airport code, e.g. CDG.
-        destination: IATA airport code, e.g. LIS.
+        origin: IATA code(s), e.g. CDG or CDG,ORY.
+        destination: IATA code(s), e.g. LIS or JFK,LGA,EWR.
         outbound_date: Outbound date YYYY-MM-DD.
         return_date: Return date YYYY-MM-DD for round-trips.
         trip_type: one-way or round-trip.
@@ -275,10 +292,27 @@ def search_flights(
         }
 
     assert origin and destination and outbound_date and trip_type and travel_class
+    origin_joined, origin_codes = _normalize_airport_codes(origin)
+    destination_joined, destination_codes = _normalize_airport_codes(destination)
+    invalid = _invalid_airport_codes(origin_codes + destination_codes)
+    if invalid:
+        return {
+            "status": "invalid_airport",
+            "invalid_codes": invalid,
+            "question": (
+                "These airport codes are not recognized: "
+                + ", ".join(invalid)
+                + ". Use resolve_airport with a city or airport name first."
+            ),
+            "options": [],
+            "price_insights": None,
+            "best_price": None,
+        }
+
     try:
         result = search_flights_raw(
-            origin=origin,
-            destination=destination,
+            origin=origin_joined,
+            destination=destination_joined,
             outbound_date=outbound_date,
             return_date=return_date,
             trip_type=trip_type,
@@ -291,7 +325,11 @@ def search_flights(
             max_results=max_results,
         )
     except Exception as exc:
-        logger.exception("Flight search failed for {} -> {}", origin, destination)
+        logger.exception(
+            "Flight search failed for {} -> {}",
+            origin_joined,
+            destination_joined,
+        )
         return {
             "status": "error",
             "error": str(exc),
@@ -302,8 +340,8 @@ def search_flights(
 
     return {
         **result,
-        "origin": origin.upper(),
-        "destination": destination.upper(),
+        "origin": origin_joined,
+        "destination": destination_joined,
         "outbound_date": outbound_date,
         "return_date": return_date,
         "trip_type": trip_type,
@@ -313,4 +351,4 @@ def search_flights(
 
 def get_flight_tools() -> list:
     """Return tools for the Flight Scout agent."""
-    return [search_flights]
+    return [resolve_airport, search_flights]

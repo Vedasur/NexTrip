@@ -68,6 +68,8 @@ def _merge_tool_result(search_data: dict[str, Any], raw: dict[str, Any]) -> dict
     if raw.get("price_insights"):
         merged["price_insights"] = raw["price_insights"]
     merged["missing_params"] = []
+    # Successful search clears pending airport picker state.
+    merged["airport_choices"] = []
     return merged
 
 
@@ -89,6 +91,8 @@ async def flight_scout_node(
     """Run Flight Scout and write FlightSearchResult into shared trip state."""
     origin = state.get("origin") or "ORIGIN"
     destination = state.get("destination") or "DEST"
+    origin_airport = state.get("origin_airport")
+    destination_airport = state.get("destination_airport")
     depart = state.get("depart_date") or "YYYY-MM-DD"
     return_date = state.get("return_date")
     currency = state.get("currency") or "USD"
@@ -106,7 +110,18 @@ async def flight_scout_node(
         + f". trip_type={trip_type}, travel_class={travel_class}, "
         f"stops={stops}, adults={travelers}, currency={currency}"
         + (f", max_results={max_results}" if max_results else "")
-        + "."
+        + (
+            f", origin_airport={origin_airport}"
+            if origin_airport
+            else ""
+        )
+        + (
+            f", destination_airport={destination_airport}"
+            if destination_airport
+            else ""
+        )
+        + ". Resolve city/airport names with resolve_airport before "
+        "search_flights unless origin_airport/destination_airport are set."
     )
     agent = build_flight_scout_agent()
     try:
@@ -163,10 +178,13 @@ async def flight_scout_node(
         "messages": [AIMessage(content=summary, name="flight_scout")],
     }
     if search_data:
-        if search_data.get("origin"):
-            updates["origin"] = search_data["origin"]
-        if search_data.get("destination"):
-            updates["destination"] = search_data["destination"]
+        # Keep human-readable origin/destination; store codes separately.
+        if search_data.get("origin") and not search_data.get("airport_choices"):
+            updates["origin_airport"] = search_data["origin"]
+        if search_data.get("destination") and not search_data.get(
+            "airport_choices"
+        ):
+            updates["destination_airport"] = search_data["destination"]
         if search_data.get("outbound_date"):
             updates["depart_date"] = search_data["outbound_date"]
         if search_data.get("return_date"):
