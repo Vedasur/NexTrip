@@ -1,0 +1,98 @@
+name: Checks
+
+on:
+  workflow_call:
+    inputs:
+      require_main_ancestor:
+        description: Fail unless HEAD is an ancestor of origin/main
+        type: boolean
+        default: false
+      checkout_ref:
+        description: Git ref to check out (defaults to the triggering ref)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.checkout_ref != '' && inputs.checkout_ref || github.sha }}
+
+      - name: Ensure commit is on main
+        if: inputs.require_main_ancestor
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=1
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::${GITHUB_SHA} is not an ancestor of origin/main"
+            exit 1
+          fi
+          echo "HEAD is an ancestor of origin/main"
+
+      - name: Ensure .env is not tracked
+        run: |
+          set -euo pipefail
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "::error::.env is tracked in git; remove it before releasing"
+            exit 1
+          fi
+          echo ".env is not tracked"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Validate lockfile
+        run: uv lock --check
+
+      - name: Ensure backend GET /health exists in code
+        run: |
+          set -euo pipefail
+          if ! grep -F '@app.get("/health"' backend/app/main.py >/dev/null; then
+            echo "::error::backend/app/main.py does not declare GET /health"
+            exit 1
+          fi
+          echo "Found GET /health in backend/app/main.py"
+
+      - name: Scan git history with gitleaks
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}:/repo" \
+            -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            git --redact --no-banner --exit-code 1 \
+              --report-format sarif --report-path gitleaks-git.sarif \
+              --config .gitleaks.toml \
+              .
+
+      - name: Scan working tree with gitleaks
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}:/repo" \
+            -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.30.1 \
+            dir --redact --no-banner --exit-code 1 \
+              --report-format sarif --report-path gitleaks-dir.sarif \
+              --config .gitleaks.toml \
+              .
+
+      - name: Upload gitleaks SARIF
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gitleaks-sarif
+          path: |
+            gitleaks-git.sarif
+            gitleaks-dir.sarif
+          if-no-files-found: ignore

@@ -4,146 +4,58 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v*.*.* tag to rebuild and republish
+        required: true
+        type: string
 
 permissions:
   contents: read
   packages: write
 
-env:
-  REGISTRY: ghcr.io
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  resolve:
+    name: Resolve release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+      - name: Resolve tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! echo "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Release tag must match v*.*.* (got '${TAG}')"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "ref=refs/tags/${TAG}" >> "$GITHUB_OUTPUT"
+
   checks:
     name: Checks
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+    needs: resolve
+    uses: ./.github/workflows/checks.yml
+    with:
+      require_main_ancestor: true
+      checkout_ref: ${{ needs.resolve.outputs.ref }}
 
-      - name: Ensure tag is on main
-        run: |
-          set -euo pipefail
-          git fetch origin main --depth=1
-          if ! git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not point at a commit on origin/main"
-            exit 1
-          fi
-          echo "Tag ${GITHUB_REF_NAME} is an ancestor of origin/main"
-
-      - name: Ensure .env is not tracked
-        run: |
-          set -euo pipefail
-          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
-            echo "::error::.env is tracked in git; remove it before releasing"
-            exit 1
-          fi
-          echo ".env is not tracked"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Validate lockfile
-        run: uv lock --check
-
-      - name: Scan git history with gitleaks
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "${PWD}:/repo" \
-            -w /repo \
-            ghcr.io/gitleaks/gitleaks:latest \
-            git --redact --no-banner --exit-code 1 \
-              --report-format sarif --report-path gitleaks-git.sarif \
-              --config .gitleaks.toml \
-              .
-
-      - name: Scan working tree with gitleaks
-        run: |
-          set -euo pipefail
-          docker run --rm \
-            -v "${PWD}:/repo" \
-            -w /repo \
-            ghcr.io/gitleaks/gitleaks:latest \
-            dir --redact --no-banner --exit-code 1 \
-              --report-format sarif --report-path gitleaks-dir.sarif \
-              --config .gitleaks.toml \
-              .
-
-      - name: Upload gitleaks SARIF
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gitleaks-sarif
-          path: |
-            gitleaks-git.sarif
-            gitleaks-dir.sarif
-          if-no-files-found: ignore
-
-  build-and-push:
-    name: Build and push (${{ matrix.image }})
-    needs: checks
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: nextrip-backend
-            dockerfile: backend/Dockerfile
-          - image: nextrip-discord-bot
-            dockerfile: bot/Dockerfile
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Lowercase image owner
-        run: echo "IMAGE_OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/${{ matrix.image }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-            type=raw,value=${{ github.ref_name }}
-            type=sha,format=long
-            type=raw,value=latest
-
-      - name: Build and push
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          push: true
-          provenance: false
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
-
-      - name: Summarize image
-        run: |
-          {
-            echo "### ${{ matrix.image }}"
-            echo ""
-            echo "- Tags:"
-            echo '```'
-            echo "${{ steps.meta.outputs.tags }}"
-            echo '```'
-            echo "- Digest: \`${{ steps.build.outputs.digest }}\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+  images:
+    name: Build and push
+    needs: [resolve, checks]
+    uses: ./.github/workflows/images.yml
+    with:
+      push: true
+      release_tag: ${{ needs.resolve.outputs.tag }}
+      checkout_ref: ${{ needs.resolve.outputs.ref }}

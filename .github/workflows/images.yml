@@ -1,0 +1,155 @@
+name: Images
+
+on:
+  workflow_call:
+    inputs:
+      push:
+        description: Push built images to GHCR
+        type: boolean
+        default: false
+      release_tag:
+        description: Semver tag used for GHCR tags (required when push is true)
+        type: string
+        default: ""
+      checkout_ref:
+        description: Git ref to check out (defaults to the triggering ref)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: Build (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: nextrip-backend
+            dockerfile: backend/Dockerfile
+          - image: nextrip-discord-bot
+            dockerfile: bot/Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.checkout_ref != '' && inputs.checkout_ref || github.sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        if: inputs.push
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Lowercase image owner
+        run: echo "IMAGE_OWNER=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+
+      - name: Resolve commit SHA
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Docker metadata
+        if: inputs.push
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/${{ matrix.image }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.release_tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.release_tag }}
+            type=semver,pattern={{major}},value=${{ inputs.release_tag }}
+            type=raw,value=${{ inputs.release_tag }}
+            type=raw,value=${{ steps.rev.outputs.sha }}
+            type=raw,value=latest
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          load: true
+          push: false
+          provenance: false
+          tags: ${{ inputs.push && steps.meta.outputs.tags || format('{0}:ci', matrix.image) }}
+          labels: ${{ inputs.push && steps.meta.outputs.labels || '' }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+      - name: Resolve local image tag
+        id: local
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.push }}" = "true" ]; then
+            VERSION="$(echo '${{ inputs.release_tag }}' | sed 's/^v//')"
+            echo "image=${{ env.REGISTRY }}/${{ env.IMAGE_OWNER }}/${{ matrix.image }}:${VERSION}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${{ matrix.image }}:ci" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Smoke test backend
+        if: matrix.image == 'nextrip-backend'
+        run: |
+          set -euo pipefail
+          docker run -d --name nextrip-backend-smoke \
+            -p 8000:8000 \
+            -e OPENAI_API_KEY=sk-ci \
+            -e TAVILY_API_KEY=tvly-ci \
+            -e SERPAPI_API_KEY=ci \
+            -e BACKEND_API_KEY=ci \
+            -e CHART_MCP_ENABLED=false \
+            -e DATABASE_URL_SYNC=postgresql://nextrip:nextrip@127.0.0.1:5432/nextrip \
+            "${{ steps.local.outputs.image }}"
+          for _ in $(seq 1 45); do
+            if body="$(curl -fsS http://127.0.0.1:8000/health)"; then
+              echo "${body}"
+              echo "${body}" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'
+              docker rm -f nextrip-backend-smoke >/dev/null
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::backend /health did not become ready"
+          docker logs nextrip-backend-smoke || true
+          docker rm -f nextrip-backend-smoke >/dev/null || true
+          exit 1
+
+      - name: Smoke test Discord bot
+        if: matrix.image == 'nextrip-discord-bot'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e DISCORD_ENABLED=false \
+            "${{ steps.local.outputs.image }}"
+
+      - name: Push image
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          echo "${{ steps.meta.outputs.tags }}" | while IFS= read -r tag; do
+            [ -n "${tag}" ] || continue
+            docker push "${tag}"
+          done
+
+      - name: Summarize image
+        if: inputs.push
+        run: |
+          {
+            echo "### ${{ matrix.image }}"
+            echo ""
+            echo "- Tags:"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+            echo "- Digest: \`$(docker inspect --format='{{index .RepoDigests 0}}' '${{ steps.local.outputs.image }}')\`"
+          } >> "$GITHUB_STEP_SUMMARY"

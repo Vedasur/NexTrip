@@ -27,7 +27,7 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 | Packaging | uv workspace + Docker Compose |
 | Chat UI | Open WebUI |
 | Discord | discord.py adapter → `/v1` gateway (separate `bot/` package) |
-| CI/CD | GitHub Actions release on `v*.*.*` tags → GHCR |
+| CI/CD | GitHub Actions CI on PRs/`main`; release on `v*.*.*` tags → GHCR |
 
 ## Project structure
 
@@ -55,7 +55,7 @@ bot/
   Dockerfile
   nextrip_bot/              # Discord adapter (HTTP client → /v1)
 docker-compose.yml          # postgres, chart-mcp, backend, open-webui, discord-bot
-.github/workflows/release.yml
+.github/workflows/          # ci.yml, release.yml, checks.yml, images.yml
 .gitleaks.toml
 .env.example
 ```
@@ -190,14 +190,21 @@ Commands:
 
 ## Release / CI
 
-Pushing a semver tag matching `v*.*.*` (for example `v1.2.3`) on a commit that is already on `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml):
+Pull requests and pushes to `main` run [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
-1. **Checks** — tag must be an ancestor of `origin/main`; `.env` must not be tracked; `uv lock --check`; [gitleaks](https://github.com/gitleaks/gitleaks) scans git history and the working tree (config in [`.gitleaks.toml`](.gitleaks.toml)).
-2. **Build & push** — publishes both images to GHCR with tags `1.2.3`, `1.2`, `1`, `v1.2.3`, the full git SHA, and `latest`:
-   - `ghcr.io/vedasur/nextrip-backend`
-   - `ghcr.io/vedasur/nextrip-discord-bot`
+1. **Checks** — `.env` must not be tracked; `uv lock --check`; `backend/app/main.py` must declare `GET /health`; [gitleaks](https://github.com/gitleaks/gitleaks) scans git history and the working tree (config in [`.gitleaks.toml`](.gitleaks.toml)).
+2. **Image smoke builds** — builds `nextrip-backend` and `nextrip-discord-bot` locally (no GHCR push). Backend must answer `GET /health` with `"status":"ok"`; the bot image must exit 0 when `DISCORD_ENABLED=false`.
+
+Pushing a semver tag matching `v*.*.*` (for example `v1.2.3`) on a commit that is already on `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). The same checks run, plus a main-ancestor guard, then both images are smoke-tested and published to GHCR with tags `1.2.3`, `1.2`, `1`, `v1.2.3`, the full git SHA, and `latest`:
+
+- `ghcr.io/vedasur/nextrip-backend`
+- `ghcr.io/vedasur/nextrip-discord-bot`
+
+`workflow_dispatch` can rebuild an existing `v*.*.*` tag.
 
 ArgoCD / Image Updater can pin on those tags (or digests from the workflow summary). No GitOps repo writes happen in this pipeline.
+
+CI does **not** publish `chart-mcp`. GitOps should run that service from a public Node image and the public npm package `@antv/mcp-server-chart`, with `--transport streamable --host 0.0.0.0 --port 1122`. Also pin public images for Postgres (`postgres:16-alpine`) and Open WebUI (`ghcr.io/open-webui/open-webui`, not the moving `:main` tag).
 
 ```bash
 git tag v1.2.3
@@ -266,7 +273,7 @@ Thread / memory: prefers `x-chat-id` or `X-OpenWebUI-Chat-Id`, then body `chat_i
 
 ### Health
 
-- `GET /health`
+- `GET /health` 
 
 Interactive docs: http://localhost:8000/docs
 

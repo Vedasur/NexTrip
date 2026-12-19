@@ -1,5 +1,34 @@
 # DEVELOPMENT
 
+## [2026-12-19 23:20] - CONFIG
+
+### Changes
+- Split CI into reusable `checks.yml` and `images.yml`, plus `ci.yml` on pull requests and `main`.
+- CI now builds backend and Discord bot images and smoke-tests them (`GET /health`, bot exits 0 when `DISCORD_ENABLED=false`) without pushing to GHCR.
+- Checks fail if `backend/app/main.py` does not declare `GET /health`. The backend smoke test requires that endpoint to return `"status":"ok"`.
+- Release still publishes those two images on `v*.*.*` tags; added `workflow_dispatch` to rebuild an existing tag.
+- Pinned gitleaks to `v8.30.1` and refreshed GitHub Action majors.
+- Documented that `chart-mcp` stays a GitOps/public-runtime service (`node` + `@antv/mcp-server-chart`) and is not a NexTrip GHCR artifact.
+
+### Files Modified
+- `.github/workflows/ci.yml` (new)
+- `.github/workflows/checks.yml` (new)
+- `.github/workflows/images.yml` (new)
+- `.github/workflows/release.yml`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+ArgoCD needs verified backend and bot images. Tag-only CI could publish a broken Dockerfile. chart-mcp is a public AntV package, so the cluster can run it without a NexTrip image build.
+
+### Breaking Changes
+None. Published image names and tags are unchanged.
+
+### Next Steps
+- Point ArgoCD Image Updater (or manifest pins) at the GHCR tags/digests.
+- Add GitOps manifests for postgres, chart-mcp, backend, Open WebUI, and the optional Discord bot.
+- Make GHCR packages public, or add a pull secret for ArgoCD.
+
 ## [2026-12-17 23:25] - FEATURE
 
 ### Changes
