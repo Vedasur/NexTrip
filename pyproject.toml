@@ -21,3 +21,16 @@ members = ["backend", "bot"]
 [tool.uv.sources]
 nextrip-backend = { workspace = true }
 nextrip-bot = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/backend"]
+pythonpath = ["backend", "tests/backend"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["-ra"]

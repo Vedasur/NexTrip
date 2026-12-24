@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ProviderStrategy
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.prebuilt import create_react_agent
 from langgraph.types import Command
 from loguru import logger
 
@@ -18,14 +19,15 @@ from app.tools.tripadvisor import get_planner_tools
 
 
 def build_planner_agent():
-    """Compile the Vacation Planner react agent with a Langfuse-backed prompt."""
-    return create_react_agent(
+    """Compile the Vacation Planner agent with a Langfuse-backed prompt."""
+    system_prompt, metadata = load_planner_prompt()
+    return create_agent(
         model=get_chat_model(),
         tools=get_planner_tools(),
-        prompt=load_planner_prompt(),
-        response_format=StayPlan,
+        system_prompt=system_prompt,
+        response_format=ProviderStrategy(StayPlan, strict=True),
         name="planner",
-    )
+    ).with_config(metadata=metadata)
 
 
 async def planner_node(

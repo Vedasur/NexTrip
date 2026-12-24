@@ -1,5 +1,44 @@
 # DEVELOPMENT
 
+## [2026-12-24 13:45] - REFACTOR
+
+### Changes
+- Replaced the deprecated `langgraph.prebuilt.create_react_agent` with `langchain.agents.create_agent` in all four specialists.
+- Advisor, planner and flight scout use `ProviderStrategy(..., strict=True)`. Chart analyst uses `ToolStrategy`, so strict mode is not forced onto the chart MCP tool schemas.
+- Specialist prompt loaders now return the system message plus run metadata, which keeps the Langfuse prompt-to-generation link.
+
+### Files Modified
+- `backend/app/agents/advisor.py`, `planner.py`, `flight_scout.py`, `chart_analyst.py`, `prompts.py`
+- `backend/pyproject.toml`, `uv.lock`
+- `README.md`, `DEVELOPMENT.md`
+
+### Rationale
+`create_react_agent` is deprecated in LangGraph 1.x.
+
+### Breaking Changes
+None for API consumers. Specialists no longer make a separate LLM call for structured output, so that output is now produced with the system prompt. In Langfuse traces, the model step inside an agent is named `model` instead of `agent`.
+
+### Dependencies
+- Added: `langchain` (previously installed only indirectly)
+
+### Next Steps
+- Run a chart request against the real `chart-mcp` service; it was only tested with a stand-in tool.
+
+## [2026-12-24 12:58] - REFACTOR
+
+### Changes
+- Removed the `dict` branch for the Advisor's `structured_response`. `response_format=DestinationBrief` returns a `DestinationBrief` instance, so the branch never ran.
+
+### Files Modified
+- `backend/app/agents/advisor.py`
+- `DEVELOPMENT.md`
+
+### Rationale
+Dead code suggested the model could return two different types.
+
+### Breaking Changes
+None.
+
 ## [2026-12-19 23:20] - CONFIG
 
 ### Changes

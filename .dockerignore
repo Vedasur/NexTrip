@@ -21,3 +21,5 @@ build
 agent-transcripts
 agent-tools
 terminals
+tests
+.pytest_cache

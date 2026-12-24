@@ -19,7 +19,7 @@ def build_web_research_tool() -> TavilySearch:
             "with pros, recommended stay duration, and destination downsides. "
             "Pass a focused natural-language query."
         ),
-        max_results=8,
+        max_results=5,
         search_depth="advanced",
         include_answer=True,
         topic="general",

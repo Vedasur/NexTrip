@@ -13,7 +13,7 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 
 | Layer | Choice |
 | --- | --- |
-| Agents | LangGraph supervisor + `create_react_agent` specialists |
+| Agents | LangGraph supervisor + LangChain `create_agent` specialists |
 | LLM | OpenAI-compatible chat model (`OPENAI_MODEL`, default `gpt-6.1-terra`) |
 | API | FastAPI + Uvicorn |
 | Config | pydantic-settings |
