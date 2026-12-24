@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ProviderStrategy
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.prebuilt import create_react_agent
 from langgraph.types import Command
 from loguru import logger
 
@@ -18,14 +19,15 @@ from app.tools.web_research import build_web_research_tool
 
 
 def build_advisor_agent():
-    """Compile the Advisor react agent with a Langfuse-backed prompt."""
-    return create_react_agent(
+    """Compile the Advisor agent with a Langfuse-backed prompt."""
+    system_prompt, metadata = load_advisor_prompt()
+    return create_agent(
         model=get_chat_model(),
         tools=[build_web_research_tool()],
-        prompt=load_advisor_prompt(),
-        response_format=DestinationBrief,
+        system_prompt=system_prompt,
+        response_format=ProviderStrategy(DestinationBrief, strict=True),
         name="advisor",
-    )
+    ).with_config(metadata=metadata)
 
 
 async def advisor_node(
@@ -66,9 +68,6 @@ async def advisor_node(
             f"{brief.best_time_to_visit}; budget {brief.mean_budget_per_day}; "
             f"duration {brief.recommended_duration_days}."
         )
-    elif isinstance(brief, dict):
-        brief_data = brief
-        summary = f"Advisor brief ready for {brief.get('destination', destination)}."
 
     return Command(
         update={

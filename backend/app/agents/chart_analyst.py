@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.prebuilt import create_react_agent
 from langgraph.types import Command
 from loguru import logger
 
@@ -19,15 +20,18 @@ from app.tools.charts import get_chart_tools
 
 
 async def build_chart_analyst_agent():
-    """Compile the Chart Analyst react agent with MCP chart tools."""
+    """Compile the Chart Analyst agent with MCP chart tools."""
     tools = await get_chart_tools()
-    return create_react_agent(
+    system_prompt, metadata = load_chart_analyst_prompt()
+    return create_agent(
         model=get_chat_model(),
         tools=tools,
-        prompt=load_chart_analyst_prompt(),
-        response_format=ChartGallery,
+        system_prompt=system_prompt,
+        # Not ProviderStrategy: on OpenAI models it forces strict=True onto every
+        # tool, and the MCP server's tool schemas are outside our control.
+        response_format=ToolStrategy(ChartGallery),
         name="chart_analyst",
-    )
+    ).with_config(metadata=metadata)
 
 
 async def chart_analyst_node(

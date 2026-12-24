@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from loguru import logger
 
@@ -233,7 +234,7 @@ def load_prompt_template(name: str, fallback: str) -> ChatPromptTemplate:
     """Load a text prompt from Langfuse, or use the local fallback.
 
     The returned ChatPromptTemplate always includes MessagesPlaceholder("messages")
-    so create_react_agent / supervisor chains can pass conversation history.
+    so the supervisor / responder chains can pass conversation history.
     When a Langfuse prompt is used, metadata.langfuse_prompt links generations
     to the prompt version in the Langfuse UI.
     """
@@ -278,24 +279,37 @@ def load_prompt_template(name: str, fallback: str) -> ChatPromptTemplate:
     return _template_from_system(system_text, langfuse_prompt=prompt)
 
 
+def _load_specialist_prompt(
+    name: str, fallback: str
+) -> tuple[SystemMessage, dict[str, Any]]:
+    """Return the system message and run metadata for a specialist agent.
+
+    `create_agent` takes a system prompt rather than a prompt template, so the
+    Langfuse prompt link has to travel as run metadata.
+    """
+    template = load_prompt_template(name, fallback)
+    system_message = template.format_messages(messages=[])[0]
+    return system_message, dict(template.metadata or {})
+
+
 def load_supervisor_prompt() -> ChatPromptTemplate:
     return load_prompt_template(PROMPT_SUPERVISOR, SUPERVISOR_FALLBACK)
 
 
-def load_advisor_prompt() -> ChatPromptTemplate:
-    return load_prompt_template(PROMPT_ADVISOR, ADVISOR_FALLBACK)
+def load_advisor_prompt() -> tuple[SystemMessage, dict[str, Any]]:
+    return _load_specialist_prompt(PROMPT_ADVISOR, ADVISOR_FALLBACK)
 
 
-def load_planner_prompt() -> ChatPromptTemplate:
-    return load_prompt_template(PROMPT_PLANNER, PLANNER_FALLBACK)
+def load_planner_prompt() -> tuple[SystemMessage, dict[str, Any]]:
+    return _load_specialist_prompt(PROMPT_PLANNER, PLANNER_FALLBACK)
 
 
-def load_flight_scout_prompt() -> ChatPromptTemplate:
-    return load_prompt_template(PROMPT_FLIGHT_SCOUT, FLIGHT_SCOUT_FALLBACK)
+def load_flight_scout_prompt() -> tuple[SystemMessage, dict[str, Any]]:
+    return _load_specialist_prompt(PROMPT_FLIGHT_SCOUT, FLIGHT_SCOUT_FALLBACK)
 
 
-def load_chart_analyst_prompt() -> ChatPromptTemplate:
-    return load_prompt_template(PROMPT_CHART_ANALYST, CHART_ANALYST_FALLBACK)
+def load_chart_analyst_prompt() -> tuple[SystemMessage, dict[str, Any]]:
+    return _load_specialist_prompt(PROMPT_CHART_ANALYST, CHART_ANALYST_FALLBACK)
 
 
 def load_responder_prompt() -> ChatPromptTemplate:

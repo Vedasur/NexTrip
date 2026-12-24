@@ -13,7 +13,7 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 
 | Layer | Choice |
 | --- | --- |
-| Agents | LangGraph supervisor + `create_react_agent` specialists |
+| Agents | LangGraph supervisor + LangChain `create_agent` specialists |
 | LLM | OpenAI-compatible chat model (`OPENAI_MODEL`, default `gpt-6.1-terra`) |
 | API | FastAPI + Uvicorn |
 | Config | pydantic-settings |
@@ -55,6 +55,7 @@ bot/
   Dockerfile
   nextrip_bot/              # Discord adapter (HTTP client → /v1)
 docker-compose.yml          # postgres, chart-mcp, backend, open-webui, discord-bot
+tests/backend/              # offline agent-graph and gateway tests
 .github/workflows/          # ci.yml, release.yml, checks.yml, images.yml
 .gitleaks.toml
 .env.example
@@ -69,8 +70,18 @@ There is no Streamlit `/frontend` — Open WebUI (port 3000) and the optional Di
 cp .env.example .env
 # fill OPENAI_API_KEY, TAVILY_API_KEY, SERPAPI_API_KEY, …
 
-uv sync   # installs both workspace members into .venv
+uv sync   # installs both workspace members and the dev test tools into .venv
 ```
+
+## Tests
+
+The backend suite runs the real supervisor graph, specialist agents, tools, and `/v1` gateway. The LLM is replaced by a scripted model, SerpApi and Tavily return canned data, and checkpoints stay in memory. It does not call OpenAI, Langfuse, Postgres, the chart MCP server, Discord, or Open WebUI.
+
+```bash
+uv run pytest
+```
+
+The suite checks routing, specialist tool loops, failure replies, and the chat gateway. It does not judge answer quality, and it uses the local fallback prompts in `prompts.py` rather than live Langfuse prompts.
 
 Local API (Postgres must be reachable via `DATABASE_URL_SYNC` for the LangGraph checkpointer; falls back to in-memory if unavailable):
 
@@ -193,9 +204,10 @@ Commands:
 Pull requests and pushes to `main` run [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
 
 1. **Checks** — `.env` must not be tracked; `uv lock --check`; `backend/app/main.py` must declare `GET /health`; [gitleaks](https://github.com/gitleaks/gitleaks) scans git history and the working tree (config in [`.gitleaks.toml`](.gitleaks.toml)).
-2. **Image smoke builds** — builds `nextrip-backend` and `nextrip-discord-bot` locally (no GHCR push). Backend must answer `GET /health` with `"status":"ok"`; the bot image must exit 0 when `DISCORD_ENABLED=false`.
+2. **Backend tests** — `uv run --locked pytest` runs the offline agent suite in [`tests/backend`](tests/backend). Image builds start only after these tests pass.
+3. **Image smoke builds** — builds `nextrip-backend` and `nextrip-discord-bot` locally (no GHCR push). Backend must answer `GET /health` with `"status":"ok"`; the bot image must exit 0 when `DISCORD_ENABLED=false`.
 
-Pushing a semver tag matching `v*.*.*` (for example `v1.2.3`) on a commit that is already on `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). The same checks run, plus a main-ancestor guard, then both images are smoke-tested and published to GHCR with tags `1.2.3`, `1.2`, `1`, `v1.2.3`, the full git SHA, and `latest`:
+Pushing a semver tag matching `v*.*.*` (for example `v1.2.3`) on a commit that is already on `main` runs [`.github/workflows/release.yml`](.github/workflows/release.yml). The same checks and backend tests run, plus a main-ancestor guard, then both images are smoke-tested and published to GHCR with tags `1.2.3`, `1.2`, `1`, `v1.2.3`, the full git SHA, and `latest`:
 
 - `ghcr.io/vedasur/nextrip-backend`
 - `ghcr.io/vedasur/nextrip-discord-bot`

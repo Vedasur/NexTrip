@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ProviderStrategy
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
-from langgraph.prebuilt import create_react_agent
 from langgraph.types import Command
 from loguru import logger
 
@@ -74,14 +75,15 @@ def _merge_tool_result(search_data: dict[str, Any], raw: dict[str, Any]) -> dict
 
 
 def build_flight_scout_agent():
-    """Compile the Flight Scout react agent with a Langfuse-backed prompt."""
-    return create_react_agent(
+    """Compile the Flight Scout agent with a Langfuse-backed prompt."""
+    system_prompt, metadata = load_flight_scout_prompt()
+    return create_agent(
         model=get_chat_model(),
         tools=get_flight_tools(),
-        prompt=load_flight_scout_prompt(),
-        response_format=FlightSearchResult,
+        system_prompt=system_prompt,
+        response_format=ProviderStrategy(FlightSearchResult, strict=True),
         name="flight_scout",
-    )
+    ).with_config(metadata=metadata)
 
 
 async def flight_scout_node(
