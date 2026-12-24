@@ -35,11 +35,14 @@ class Settings(BaseSettings):
     database_url_sync: str = "postgresql://nextrip:nextrip@localhost:5432/nextrip"
 
     # Flight search defaults (SerpApi google_flights)
-    flight_default_currency: str = "USD"
+    flight_default_currency: str = "EUR"
     flight_default_results: int = 10
     flight_deep_search: bool = False
     flight_locale_hl: str = "en"
     flight_locale_gl: str = "us"
+
+    # Flight deals defaults (SerpApi google_flights_deals). Prices are always EUR.
+    flight_deals_default_results: int = 5
 
     # AntV chart MCP (streamable HTTP)
     chart_mcp_enabled: bool = True

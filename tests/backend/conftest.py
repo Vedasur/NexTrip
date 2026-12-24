@@ -35,6 +35,7 @@ AGENT_MODULES = (
     "app.agents.advisor",
     "app.agents.planner",
     "app.agents.flight_scout",
+    "app.agents.deal_finder",
     "app.agents.chart_analyst",
     "app.agents.responder",
 )
@@ -91,6 +92,7 @@ def models(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, ScriptedChatMo
         "advisor": ScriptedChatModel(),
         "planner": ScriptedChatModel(),
         "flight_scout": ScriptedChatModel(),
+        "deal_finder": ScriptedChatModel(),
         "chart_analyst": ScriptedChatModel(),
         "responder": ScriptedChatModel(),
     }
@@ -114,6 +116,7 @@ def apis(monkeypatch: pytest.MonkeyPatch) -> ApiStub:
     stub = ApiStub()
     monkeypatch.setattr("app.tools.tripadvisor.serpapi_get", stub.serpapi_get)
     monkeypatch.setattr("app.tools.flights.serpapi_get", stub.serpapi_get)
+    monkeypatch.setattr("app.tools.flight_deals.serpapi_get", stub.serpapi_get)
 
     async def _tavily(self: Any, query: str, **kwargs: Any) -> dict[str, Any]:
         return await stub.tavily_search(query, **kwargs)

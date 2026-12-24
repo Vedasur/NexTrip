@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, Literal
 
 from langchain.agents import create_agent
 from langchain.agents.structured_output import ProviderStrategy
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from loguru import logger
@@ -16,27 +15,9 @@ from app.agents.llm import get_chat_model
 from app.agents.prompts import load_flight_scout_prompt
 from app.agents.schemas import FlightSearchResult
 from app.agents.state import TripState
+from app.agents.tool_results import last_tool_result
+from app.core.config import get_settings
 from app.tools.flights import get_flight_tools
-
-
-def _last_search_flights_result(messages: list[Any]) -> dict[str, Any] | None:
-    """Return the parsed payload of the latest search_flights ToolMessage."""
-    for message in reversed(messages):
-        if not isinstance(message, ToolMessage) or message.name != "search_flights":
-            continue
-        content = message.content
-        if isinstance(content, list):
-            content = "".join(
-                block.get("text", "") if isinstance(block, dict) else str(block)
-                for block in content
-            )
-        try:
-            data = json.loads(content) if isinstance(content, str) else content
-        except json.JSONDecodeError:
-            logger.warning("search_flights ToolMessage was not valid JSON")
-            return None
-        return data if isinstance(data, dict) else None
-    return None
 
 
 def _merge_tool_result(search_data: dict[str, Any], raw: dict[str, Any]) -> dict[str, Any]:
@@ -97,7 +78,7 @@ async def flight_scout_node(
     destination_airport = state.get("destination_airport")
     depart = state.get("depart_date") or "YYYY-MM-DD"
     return_date = state.get("return_date")
-    currency = state.get("currency") or "USD"
+    currency = state.get("currency") or get_settings().flight_default_currency
     travelers = state.get("travelers") or 1
     trip_type = state.get("trip_type") or (
         "round-trip" if return_date else "one-way"
@@ -166,7 +147,7 @@ async def flight_scout_node(
     # The LLM tends to drop or truncate long arrays (e.g. ~60 price_history
     # points) when re-typing them into structured output, so prefer the raw
     # tool result for the numeric data.
-    raw = _last_search_flights_result(result.get("messages") or [])
+    raw = last_tool_result(result.get("messages") or [], "search_flights")
     if raw and raw.get("status") == "ok":
         search_data = _merge_tool_result(search_data or {}, raw)
         if not summary or summary == "Flight search completed.":

@@ -103,10 +103,51 @@ class FlightSearchResult(BaseModel):
     return_date: str | None = None
     trip_type: str | None = None
     travel_class: str | None = None
-    currency: str = "USD"
+    currency: str = "EUR"
     best_price: float | None = None
     options: list[FlightOption] = Field(default_factory=list)
     price_insights: PriceInsights | None = None
+    airport_choices: list[AirportChoice] = Field(
+        default_factory=list,
+        description=(
+            "When resolve_airport returns multiple/ambiguous airports, "
+            "list choices here instead of searching so the traveler can pick."
+        ),
+    )
+    missing_params: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class FlightDeal(BaseModel):
+    destination: str = ""
+    country: str = ""
+    price: float
+    currency: str = "EUR"
+    average_price: float | None = None
+    discount_percentage: float | None = None
+    outbound_date: str | None = None
+    return_date: str | None = None
+    departure_airport: str | None = None
+    arrival_airport: str | None = None
+    airline: str | None = None
+    stops: int | None = None
+    duration_minutes: int | None = None
+    description: str | None = None
+    highlights: str | None = None
+    flight_link: str | None = None
+
+
+class FlightDealsResult(BaseModel):
+    departure: str = ""
+    currency: str = "EUR"
+    outbound_date: str | None = None
+    return_date: str | None = None
+    trip_type: str | None = None
+    travel_class: str | None = None
+    requested_count: int = 5
+    found_count: int = 0
+    best_price: float | None = None
+    deals: list[FlightDeal] = Field(default_factory=list)
     airport_choices: list[AirportChoice] = Field(
         default_factory=list,
         description=(
@@ -134,12 +175,18 @@ class RouterDecision(BaseModel):
     """Supervisor routing decision."""
 
     next_agent: Literal[
-        "advisor", "planner", "flight_scout", "chart_analyst", "finish"
+        "advisor",
+        "planner",
+        "flight_scout",
+        "deal_finder",
+        "chart_analyst",
+        "finish",
     ]
     reasoning: str = Field(
         description=(
             "Task brief for the specialist when routing to advisor/planner/"
-            "flight_scout/chart_analyst; reply brief for the responder when finishing."
+            "flight_scout/deal_finder/chart_analyst; reply brief for the "
+            "responder when finishing."
         )
     )
     origin: str | None = None
@@ -160,6 +207,10 @@ class RouterDecision(BaseModel):
     ) = None
     stops: Literal["any", "nonstop", "1-or-fewer", "2-or-fewer"] | None = None
     max_results: int | None = None
+    deals_count: int | None = Field(
+        default=None,
+        description="How many flight deals to return when the traveler asks",
+    )
     travelers: int | None = None
     budget_total: float | None = None
     currency: str | None = None

@@ -15,6 +15,7 @@ from app.agents.llm import get_chat_model
 from app.agents.prompts import load_planner_prompt
 from app.agents.schemas import StayPlan
 from app.agents.state import TripState
+from app.core.config import get_settings
 from app.tools.tripadvisor import get_planner_tools
 
 
@@ -37,7 +38,7 @@ async def planner_node(
     """Run Vacation Planner and write StayPlan into shared trip state."""
     destination = state.get("destination") or "the destination discussed"
     budget = state.get("budget_total")
-    currency = state.get("currency") or "USD"
+    currency = state.get("currency") or get_settings().flight_default_currency
     travelers = state.get("travelers") or 1
     budget_hint = (
         f"Total trip budget about {budget} {currency} for {travelers} traveler(s)."
