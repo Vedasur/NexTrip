@@ -9,11 +9,12 @@ import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage
 from loguru import logger
 
+from app.agents.llm import get_chat_model
 from app.api.deps import get_compiled_graph, require_backend_api_key
 from app.api.v1.schemas import (
     ChatCompletionChoice,
@@ -71,6 +72,50 @@ def _first_user_message(messages: list[ChatMessage]) -> str:
         if message.role == "user":
             return _message_text(message.content)
     return ""
+
+
+def _is_open_webui_task(text: str) -> bool:
+    """True for Open WebUI title/tags/follow-up/query prompts, not traveler chat."""
+    return text.lstrip().startswith("### Task:") and "<chat_history>" in text
+
+
+def _task_trace_metadata(
+    *,
+    session_id: str,
+    user_id: str | None,
+) -> dict[str, Any]:
+    """Langfuse session metadata for an Open WebUI background task."""
+    metadata: dict[str, Any] = {
+        "langfuse_session_id": session_id,
+        "langfuse_tags": ["nextrip", "open-webui", "task"],
+    }
+    if user_id:
+        metadata["langfuse_user_id"] = user_id
+    return metadata
+
+
+async def _complete_open_webui_task(
+    *,
+    user_text: str,
+    session_id: str,
+    user_id: str | None,
+) -> str:
+    """Answer an Open WebUI task prompt with one model call and no graph state."""
+    config: dict[str, Any] = {
+        "metadata": _task_trace_metadata(session_id=session_id, user_id=user_id),
+        "run_name": "open-webui-task",
+        "tags": ["nextrip", "open-webui", "task"],
+    }
+    handler = get_langfuse_handler()
+    if handler is not None:
+        config["callbacks"] = [handler]
+
+    response = await get_chat_model().ainvoke(
+        [HumanMessage(content=user_text)],
+        config=config,
+    )
+    content = response.content if hasattr(response, "content") else str(response)
+    return _message_text(content)
 
 
 def resolve_thread_id(
@@ -309,7 +354,6 @@ async def chat_completions(
     ),
 ):
     """Run one NexTrip turn; stream SSE when stream=true."""
-    graph = get_compiled_graph(request)
     user_text = _latest_user_message(body.messages)
     if not user_text:
         user_text = "Hello"
@@ -322,13 +366,9 @@ async def chat_completions(
         messages=body.messages,
         user_id=user_id,
     )
-    config = _build_run_config(
-        thread_id=thread_id,
-        user_id=user_id,
-        source=source,
-    )
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created = int(time.time())
+    model = body.model or NEXTRIP_MODEL_ID
 
     logger.info(
         "chat.completions thread_id={} stream={} chars={} user_id={} source={}",
@@ -339,6 +379,54 @@ async def chat_completions(
         source,
     )
 
+    if source.strip().lower() == "open-webui" and _is_open_webui_task(user_text):
+        logger.info(
+            "open-webui task session_id={} stream={} chars={}",
+            thread_id,
+            body.stream,
+            len(user_text),
+        )
+        try:
+            text = await _complete_open_webui_task(
+                user_text=user_text,
+                session_id=thread_id,
+                user_id=user_id,
+            )
+        except Exception:
+            logger.exception("Open WebUI task completion failed")
+            raise HTTPException(
+                status_code=502,
+                detail="Open WebUI task completion failed",
+            ) from None
+        if body.stream:
+            return StreamingResponse(
+                _stream_task_completion(
+                    text=text,
+                    completion_id=completion_id,
+                    created=created,
+                    model=model,
+                ),
+                media_type="text/event-stream",
+            )
+        return ChatCompletionResponse(
+            id=completion_id,
+            created=created,
+            model=model,
+            choices=[
+                ChatCompletionChoice(
+                    message=ChatMessage(role="assistant", content=text),
+                    finish_reason="stop",
+                )
+            ],
+        )
+
+    graph = get_compiled_graph(request)
+    config = _build_run_config(
+        thread_id=thread_id,
+        user_id=user_id,
+        source=source,
+    )
+
     if body.stream:
         return StreamingResponse(
             _stream_completion(
@@ -347,7 +435,7 @@ async def chat_completions(
                 config=config,
                 completion_id=completion_id,
                 created=created,
-                model=body.model or NEXTRIP_MODEL_ID,
+                model=model,
             ),
             media_type="text/event-stream",
         )
@@ -360,7 +448,7 @@ async def chat_completions(
     return ChatCompletionResponse(
         id=completion_id,
         created=created,
-        model=body.model or NEXTRIP_MODEL_ID,
+        model=model,
         choices=[
             ChatCompletionChoice(
                 message=ChatMessage(role="assistant", content=text),
@@ -368,6 +456,37 @@ async def chat_completions(
             )
         ],
     )
+
+
+async def _stream_task_completion(
+    *,
+    text: str,
+    completion_id: str,
+    created: int,
+    model: str,
+) -> AsyncIterator[str]:
+    """Stream an Open WebUI task reply as one content chunk, with no think block."""
+
+    def _chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str:
+        payload = {
+            "id": completion_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+        return f"data: {json.dumps(payload)}\n\n"
+
+    yield _chunk({"role": "assistant", "content": ""})
+    yield _chunk({"content": text})
+    yield _chunk({}, finish_reason="stop")
+    yield "data: [DONE]\n\n"
 
 
 async def _stream_completion(
