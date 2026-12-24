@@ -1,5 +1,30 @@
 # DEVELOPMENT
 
+## [2026-12-24 13:55] - FEATURE
+
+### Changes
+- Added an offline backend test suite that drives the real supervisor graph, advisor, planner, flight scout, tools, and `/v1` gateway with a scripted chat model and canned SerpApi/Tavily responses.
+- The suite covers routing, trip-state memory, specialist tool loops, node failure replies, bearer auth, and streaming completions. Chart analyst, Discord, and the chat UIs are out of scope.
+- GitHub Actions now runs `uv run --locked pytest` in the reusable checks workflow, so pull requests and release tags must pass the suite before images are built or published.
+
+### Files Modified
+- `tests/backend/conftest.py`, `fakes.py`, `test_routing.py`, `test_specialists.py`, `test_failures.py`, `test_gateway.py`
+- `pyproject.toml`, `backend/pyproject.toml`, `uv.lock`
+- `.github/workflows/checks.yml`, `.dockerignore`
+- `README.md`, `DEVELOPMENT.md`
+
+### Rationale
+Agent wiring can break without a live model. The suite keeps the graph, prompts, and tool code real, and fails when a scripted reply is unused or a node falls back unexpectedly.
+
+### Breaking Changes
+None. Re-running the existing `v0.1.0` tag with `workflow_dispatch` will fail until that tag contains this suite.
+
+### Dependencies
+- Added (dev): `pytest`, `pytest-asyncio`
+
+### Next Steps
+- Mark the `Backend tests` check as required in GitHub branch protection if merges should be blocked when it fails.
+
 ## [2026-12-24 13:45] - REFACTOR
 
 ### Changes
