@@ -268,7 +268,7 @@ When you change local fallbacks in `prompts.py`, also paste the new text into th
 
 ### What a trace looks like
 
-Each `POST /v1/chat/completions` creates a run named `nextrip-turn` with tags `nextrip` plus the channel (`open-webui` or `discord` from `x-source`). Nested spans cover the supervisor routing call and any specialist ReAct loops (LLM + tools). Sessions group by chat thread; user id comes from `x-user-id` / `X-OpenWebUI-User-Id`.
+Each traveler `POST /v1/chat/completions` creates a run named `nextrip-turn` with tags `nextrip` plus the channel (`open-webui` or `discord` from `x-source`). Nested spans cover the supervisor routing call and any specialist ReAct loops (LLM + tools). Sessions group by chat thread; user id comes from `x-user-id` / `X-OpenWebUI-User-Id`. Open WebUI background tasks (title, tags, follow-ups, and similar) are traced separately as `open-webui-task` with an extra `task` tag, still on the same chat session.
 
 ## API endpoints
 
@@ -279,13 +279,17 @@ All `/v1` routes require `Authorization: Bearer <BACKEND_API_KEY>`.
 - `GET /v1/models` — advertises model id `nextrip`
 - `POST /v1/chat/completions` — runs the supervisor graph (supports `stream: true`)
 
-When `stream: true`, the backend streams OpenAI-style SSE via LangGraph `astream_events`:
+Open WebUI also sends background prompts for chat titles, tags, follow-up suggestions, search queries, image prompts, and autocomplete. Those default templates start with `### Task:` and include a `<chat_history>` block. The gateway answers them with a single LLM call and does not run the agent graph or write them into the traveler's checkpoint. Discord requests are unchanged.
+
+When `stream: true` on a traveler turn, the backend streams OpenAI-style SSE via LangGraph `astream_events`:
 1. A collapsible `<think>…</think>` block with live progress (which agent is running, tool queries, short result summaries). Open WebUI renders this as a reasoning section.
 2. The final answer token-by-token from the **responder** node (plain text, not structured JSON).
 
+If a background task request has `stream: true`, the gateway returns the model text as one SSE chunk with no think block.
+
 The Discord bot calls the same endpoint with `stream: true`. It posts a live status message (agent/tool progress from the think block), then streams the final answer into follow-up message(s) with throttled edits (`DISCORD_STREAM_EDIT_INTERVAL`). Discord can't render Markdown tables, so the bot rewrites any pipe table in the answer into an aligned monospace code block before sending (existing code blocks are left untouched).
 
-Thread / memory: prefers `x-chat-id` or `X-OpenWebUI-Chat-Id`, then body `chat_id`, then a hash of the user id + first user message. Discord sends the Discord thread/DM channel id as `x-chat-id`. Optional `x-user-id` / `x-source` headers label the Langfuse session. State is checkpointed in Postgres when available.
+Thread / memory: prefers `x-chat-id` or `X-OpenWebUI-Chat-Id`, then body `chat_id`, then a hash of the user id + first user message. Discord sends the Discord thread/DM channel id as `x-chat-id`. Optional `x-user-id` / `x-source` headers label the Langfuse session. State is checkpointed in Postgres when available. Open WebUI task prompts are not stored on that thread. A chat that already saved a task prompt into memory stays polluted; start a new chat after deploying this fix. Custom Open WebUI templates that drop `### Task:` or `<chat_history>` are not detected.
 
 ### Health
 

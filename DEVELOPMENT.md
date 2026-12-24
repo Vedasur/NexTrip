@@ -1,5 +1,27 @@
 # DEVELOPMENT
 
+## [2026-12-24 23:20] - BUGFIX
+
+### Changes
+- Open WebUI title, tags, follow-up, and similar background prompts are now answered with one LLM call instead of the supervisor graph.
+- Those prompts are no longer appended to the LangGraph checkpoint for the chat. A title prompt's "respond only with JSON" instruction had been saved into memory, so the next traveler question could come back as `{"title": ...}` or `{"tags": ...}` instead of a travel answer.
+- Task calls are traced in Langfuse as `open-webui-task` with a `task` tag, on the same chat session. Traveler turns stay `nextrip-turn`.
+- Discord requests are unchanged. No new settings or dependencies.
+
+### Files Modified
+- `backend/app/api/v1/openai_compat.py`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Open WebUI uses the same `/v1/chat/completions` endpoint and chat id for background tasks as for the traveler conversation. The gateway treated every request as a user turn, which polluted memory and made production replies fail after the first message.
+
+### Breaking Changes
+None. Existing chats that already stored a task prompt should be started again; this change does not rewrite saved checkpoints. Custom Open WebUI templates that omit `### Task:` or `<chat_history>` are not detected.
+
+### Next Steps
+- Deploy a new backend release, then start a new Open WebUI chat and confirm the answer, title, tags, and follow-ups.
+
 ## [2026-12-24 15:20] - FEATURE
 
 ### Changes
