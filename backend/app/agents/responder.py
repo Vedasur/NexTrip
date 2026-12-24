@@ -34,6 +34,7 @@ async def responder_node(
                 "flight_search": str(state.get("flight_search")),
                 # Legacy alias: older Langfuse prompts still use {{flight_watch}}.
                 "flight_watch": str(state.get("flight_search")),
+                "flight_deals": str(state.get("flight_deals")),
                 "charts": str(state.get("charts")),
                 "reply_brief": state.get("task_brief") or "",
             },
@@ -47,7 +48,8 @@ async def responder_node(
                     AIMessage(
                         content=(
                             "I had trouble writing a reply. Tell me whether you want "
-                            "destination advice, hotels/restaurants, flights, or a chart."
+                            "destination advice, hotels/restaurants, flights, deals, "
+                            "or a chart."
                         ),
                         name="responder",
                     )
@@ -67,7 +69,8 @@ async def responder_node(
         content = "".join(parts)
     text = str(content).strip() or (
         "Tell me a destination (and optionally dates, budget, and origin "
-        "airport) and I can advise, plan stays, scout flights, or chart prices."
+        "airport) and I can advise, plan stays, scout flights, find deals, "
+        "or chart prices."
     )
     return Command(
         update={"messages": [AIMessage(content=text, name="responder")]},

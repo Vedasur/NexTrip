@@ -24,6 +24,7 @@ async def supervisor_node(
         "advisor",
         "planner",
         "flight_scout",
+        "deal_finder",
         "chart_analyst",
         "responder",
         "__end__",
@@ -44,6 +45,7 @@ async def supervisor_node(
                 "flight_search": str(state.get("flight_search")),
                 # Legacy alias: older Langfuse prompts still use {{flight_watch}}.
                 "flight_watch": str(state.get("flight_search")),
+                "flight_deals": str(state.get("flight_deals")),
                 "charts": str(state.get("charts")),
             },
             config=config,
@@ -57,7 +59,7 @@ async def supervisor_node(
                         content=(
                             "I hit a routing issue. Tell me whether you want "
                             "destination advice, hotels/restaurants, flights, "
-                            "or a chart."
+                            "deals, or a chart."
                         )
                     )
                 ]
@@ -70,6 +72,14 @@ async def supervisor_node(
         "task_brief": decision.reasoning,
     }
     if decision.origin:
+        previous_origin = (state.get("origin") or "").strip()
+        if (
+            previous_origin
+            and decision.origin.strip().casefold() != previous_origin.casefold()
+            and not decision.origin_airport
+        ):
+            # A new departure city must not reuse the previous city's airport codes.
+            updates["origin_airport"] = None
         updates["origin"] = decision.origin
     if decision.destination:
         updates["destination"] = decision.destination
@@ -89,6 +99,8 @@ async def supervisor_node(
         updates["stops"] = decision.stops
     if decision.max_results is not None:
         updates["max_results"] = decision.max_results
+    if decision.deals_count is not None:
+        updates["deals_count"] = decision.deals_count
     if decision.travelers is not None:
         updates["travelers"] = decision.travelers
     if decision.budget_total is not None:

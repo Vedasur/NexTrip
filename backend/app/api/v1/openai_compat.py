@@ -37,6 +37,7 @@ _NODE_PROGRESS: dict[str, str] = {
     "advisor": "Researching the destination…",
     "planner": "Looking for hotels and restaurants…",
     "flight_scout": "Searching flights…",
+    "deal_finder": "Looking for flight deals…",
     "chart_analyst": "Drawing the chart…",
     "responder": "Writing your reply…",
 }
@@ -148,6 +149,12 @@ def _tool_input_summary(name: str, tool_input: Any) -> str:
         budget_bit = f", budget ≤ {budget}/person" if budget is not None else ""
         return f"Searching restaurants: {query}{budget_bit}"
 
+    if name == "search_flight_deals":
+        departure = tool_input.get("departure", "?")
+        count = tool_input.get("max_results")
+        count_bit = f", top {count}" if count else ""
+        return f"Searching flight deals from {departure}{count_bit}"
+
     if name == "search_flights":
         origin = tool_input.get("origin", "?")
         destination = tool_input.get("destination", "?")
@@ -193,6 +200,22 @@ def _tool_output_summary(name: str, output: Any) -> str:
         if isinstance(data, list):
             return f"Found {len(data)} {kind}"
         return f"{kind.capitalize()} search finished"
+
+    if name == "search_flight_deals" and isinstance(data, dict):
+        status = data.get("status")
+        if status == "missing_parameters":
+            missing = data.get("missing") or []
+            return f"Need more deal details: {', '.join(missing)}"
+        if status == "invalid_airport":
+            return "Departure airport not recognized"
+        deals = data.get("deals") or []
+        best = data.get("best_price")
+        currency = data.get("currency") or "EUR"
+        if best is not None:
+            return f"Found {len(deals)} deals, best {best} {currency}"
+        if isinstance(deals, list):
+            return f"Found {len(deals)} flight deals"
+        return "Flight deals search finished"
 
     if name == "search_flights" and isinstance(data, dict):
         if data.get("status") == "missing_parameters":

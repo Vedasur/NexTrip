@@ -324,4 +324,23 @@ def default_serpapi(params: dict[str, Any]) -> dict[str, Any]:
         }
     if engine == "google_flights":
         return flight_payload()
+    if engine == "google_flights_deals":
+        return {
+            "deals": [
+                {
+                    "name": "Porto",
+                    "country": "Portugal",
+                    "price": 39,
+                    "average_price": 90,
+                    "discount_percentage": 57,
+                    "outbound_date": "2026-06-04",
+                    "return_date": "2026-06-11",
+                    "departure_airport_code": "CDG",
+                    "arrival_airport_code": "OPO",
+                    "flight_duration": 130,
+                    "stops": 0,
+                    "airline": "TAP Air Portugal",
+                }
+            ]
+        }
     raise AssertionError(f"Unexpected SerpApi engine: {engine!r}")

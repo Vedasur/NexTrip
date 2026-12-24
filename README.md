@@ -5,7 +5,8 @@ LangGraph trip planner and advisor. A supervisor orchestrator talks to the user,
 1. **Advisor** — destination research via [Tavily](https://tavily.com/) (best time, budget, low season, visa/accessibility, cities, duration, downsides)
 2. **Vacation Planner** — hotels & restaurants via [SerpApi TripAdvisor](https://serpapi.com/tripadvisor-search-api) (budget filter, rating rank)
 3. **Flight Scout** — live options via [SerpApi Google Flights](https://serpapi.com/google-flights-api) (top N options + `price_insights` / price history)
-4. **Chart Analyst** — charts from flight data via [AntV MCP Server Chart](https://github.com/antvis/mcp-server-chart) (images embedded in the reply)
+4. **Deal Finder** — discounted flights from a departure city or airport via [SerpApi Google Flights Deals](https://serpapi.com/google-flights-deals-api) (top 5 by default, always in EUR)
+5. **Chart Analyst** — charts from flight data via [AntV MCP Server Chart](https://github.com/antvis/mcp-server-chart) (images embedded in the reply)
 
 Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend: **[Open WebUI](https://github.com/open-webui/open-webui)** and an optional **Discord** bot (mentions + DMs).
 
@@ -20,6 +21,7 @@ Chat UIs talk to a shared OpenAI-compatible `/v1` gateway on the FastAPI backend
 | Logging | Loguru (+ InterceptHandler for stdlib/uvicorn/py.warnings; filters harmless OpenAI `parsed` serializer warning) |
 | Memory | PostgreSQL via LangGraph `AsyncPostgresSaver` (conversation checkpoints only) |
 | Flights | SerpApi `engine=google_flights` (options + price insights) |
+| Flight deals | SerpApi `engine=google_flights_deals` (always EUR) |
 | Research | Tavily Search |
 | Hotels/restaurants | SerpApi `tripadvisor` + `tripadvisor_place` |
 | Charts | `@antv/mcp-server-chart` over streamable HTTP (`langchain-mcp-adapters`) |
@@ -44,7 +46,7 @@ backend/
     entrypoint.py           # api entry
     core/                   # settings, logging, Langfuse observability
     agents/                 # supervisor graph + specialists + prompts.py
-    tools/                  # Tavily, TripAdvisor, airports, SerpApi flights, chart MCP
+    tools/                  # Tavily, TripAdvisor, airports, SerpApi flights/deals, chart MCP
     data/
       airports.csv          # bundled IATA list (scheduled-service airports)
     api/v1/                 # OpenAI-compat gateway
@@ -109,12 +111,13 @@ See [`.env.example`](.env.example). Important keys:
 | `OPENAI_BASE_URL` | Optional custom OpenAI-compatible base URL |
 | `OPENAI_TEMPERATURE` | Optional temperature (0-2) for all agents; unset = model default (required for models like `gpt-6.1-terra` that reject custom temperatures) |
 | `TAVILY_API_KEY` | Advisor web research |
-| `SERPAPI_API_KEY` | TripAdvisor + Google Flights |
+| `SERPAPI_API_KEY` | TripAdvisor + Google Flights + Google Flights Deals |
 | `DATABASE_URL_SYNC` | Sync DSN for LangGraph Postgres checkpointer |
 | `BACKEND_API_KEY` | Bearer key required by `/v1` (Open WebUI + Discord) |
 | `WEBUI_SECRET_KEY` | Open WebUI JWT signing key (required; generate with `python -c "import secrets; print(secrets.token_hex(32))"`) |
-| `FLIGHT_DEFAULT_CURRENCY` | Default fare currency (default `USD`) |
+| `FLIGHT_DEFAULT_CURRENCY` | Default fare currency (default `EUR`) |
 | `FLIGHT_DEFAULT_RESULTS` | Default number of flight options (default `10`) |
+| `FLIGHT_DEALS_DEFAULT_RESULTS` | Default number of flight deals (default `5`) |
 | `FLIGHT_DEEP_SEARCH` | SerpApi `deep_search` (default `false`) |
 | `FLIGHT_LOCALE_HL` / `FLIGHT_LOCALE_GL` | Google Flights language / country |
 | `CHART_MCP_ENABLED` | Load AntV chart tools (default `true`) |
@@ -247,20 +250,21 @@ If Langfuse is disabled, unreachable, or a prompt is missing, NexTrip falls back
 
 ### Prompts to create in the Langfuse UI
 
-Create six **Text** prompts with label **production**. Local fallbacks (source of truth when Langfuse is off) live in [`backend/app/agents/prompts.py`](backend/app/agents/prompts.py):
+Create seven **Text** prompts with label **production**. Local fallbacks (source of truth when Langfuse is off) live in [`backend/app/agents/prompts.py`](backend/app/agents/prompts.py):
 
 | Langfuse name | Variables |
 | --- | --- |
-| `nextrip-supervisor` | `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_search}}`, `{{charts}}` |
+| `nextrip-supervisor` | `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_search}}`, `{{flight_deals}}`, `{{charts}}` |
 | `nextrip-advisor` | none |
 | `nextrip-planner` | none |
 | `nextrip-flight-scout` | none |
+| `nextrip-deal-finder` | none |
 | `nextrip-chart-analyst` | none |
-| `nextrip-responder` | `{{reply_brief}}`, `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_search}}`, `{{charts}}` |
+| `nextrip-responder` | `{{reply_brief}}`, `{{trip_state}}`, `{{advisor_brief}}`, `{{stay_plan}}`, `{{flight_search}}`, `{{flight_deals}}`, `{{charts}}` |
 
 In Langfuse, variables use double braces (`{{var}}`). Do not use single `{...}` anywhere else (LangChain would treat it as a variable).
 
-When you change local fallbacks in `prompts.py`, also paste the new text into the matching Langfuse prompts (`nextrip-supervisor`, `nextrip-flight-scout`, `nextrip-responder` at minimum for airport resolution). Otherwise Langfuse keeps serving the older production versions and the new behavior will not apply while `LANGFUSE_ENABLED=true`.
+When you change local fallbacks in `prompts.py`, also paste the new text into the matching Langfuse prompts (`nextrip-supervisor`, `nextrip-flight-scout`, `nextrip-deal-finder`, `nextrip-responder` at minimum). Otherwise Langfuse keeps serving the older production versions and the new behavior will not apply while `LANGFUSE_ENABLED=true`.
 
 ### What a trace looks like
 
@@ -296,11 +300,12 @@ User → Supervisor (classify + update trip facts)
          ├─ Advisor       → Tavily → DestinationBrief → Supervisor
          ├─ Planner       → SerpApi TripAdvisor → StayPlan → Supervisor
          ├─ Flight Scout  → resolve_airport + SerpApi google_flights → FlightSearchResult → Supervisor
+         ├─ Deal Finder   → resolve_airport + SerpApi google_flights_deals → FlightDealsResult → Supervisor
          └─ Chart Analyst → AntV MCP charts → ChartGallery → Supervisor
 Supervisor → finish → Responder (plain-text reply + markdown images) → user
 ```
 
-Shared `TripState` carries origin/destination (place names), origin_airport/destination_airport (resolved IATA codes), dates/trip_type/travel_class/budget plus the latest specialist briefs so the orchestrator does not re-ask known facts. The supervisor writes a reply brief in `reasoning`; the responder turns it into the final message.
+Shared `TripState` carries origin/destination (place names), origin_airport/destination_airport (resolved IATA codes), dates/trip_type/travel_class/budget/`deals_count` plus the latest specialist briefs so the orchestrator does not re-ask known facts. The supervisor writes a reply brief in `reasoning`; the responder turns it into the final message. Changing the departure city clears a stale `origin_airport` so a later search does not reuse the previous city's codes.
 
 ### Flight search requirements
 
@@ -323,6 +328,19 @@ uv run --package nextrip-backend python backend/scripts/build_airports.py
 Optional defaults: adults=1, children=0, stops=any, currency from settings, **max_results=10** (the traveler can ask for a different count). If anything required is missing, the agent asks instead of calling SerpApi. Unknown IATA codes return `invalid_airport` without hitting SerpApi.
 
 Price history comes from SerpApi `price_insights` on the same search — there is no local flight watchlist or daily cron.
+
+Default fares use `FLIGHT_DEFAULT_CURRENCY` (`EUR`). If your `.env` still sets `FLIGHT_DEFAULT_CURRENCY=USD`, that value wins until you change it.
+
+### Flight deals
+
+Ask for deals from a departure city or airport, for example “best flight deals from Paris”. Deal Finder:
+
+- Requires a departure place. City or airport names are enough; `resolve_airport` fills in IATA codes the same way Flight Scout does. Several airports in one city are offered as a numbered list plus “all airports” (`CDG,ORY`).
+- Searches SerpApi `google_flights_deals` to **any** destination. A named route still goes to Flight Scout.
+- Always prices deals in **EUR** (fixed in the tool).
+- Returns the top 5 deals by default, or `deals_count` when the traveler asks for another number. Ranking is highest discount versus the average price, then lowest price; deals without a discount come last.
+- Accepts optional dates, trip type, cabin, stops, passengers, and max price. With no dates, SerpApi returns deals for any date.
+- Builds a short Google Flights link for each deal. Default count: `FLIGHT_DEALS_DEFAULT_RESULTS`.
 
 ### Charts
 

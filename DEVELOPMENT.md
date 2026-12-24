@@ -1,5 +1,34 @@
 # DEVELOPMENT
 
+## [2026-12-24 15:20] - FEATURE
+
+### Changes
+- Added a Deal Finder specialist that searches SerpApi `google_flights_deals` from a departure city or airport and returns the top 5 deals by default (or `deals_count` when the traveler asks).
+- Deals are always priced in EUR. Ranking is highest discount, then lowest price; deals without discount data come last.
+- Reused `resolve_airport` for multi-airport departure cities, including an “all airports” comma-separated `departure_id`.
+- Switched the default flight currency from USD to EUR and added `FLIGHT_DEALS_DEFAULT_RESULTS`.
+- Updated supervisor/responder prompts, gateway progress lines, Discord help, and Langfuse prompt docs.
+
+### Files Modified
+- `backend/app/tools/flight_deals.py` (new)
+- `backend/app/agents/deal_finder.py` (new)
+- `backend/app/agents/tool_results.py` (new)
+- `backend/app/agents/flight_scout.py`, `planner.py`, `prompts.py`, `schemas.py`, `state.py`, `supervisor.py`, `graph.py`, `responder.py`
+- `backend/app/core/config.py`, `backend/app/api/v1/openai_compat.py`
+- `bot/nextrip_bot/discord_bot.py`
+- `tests/backend/conftest.py`, `tests/backend/fakes.py` (offline harness isolation only)
+- `.env.example`, `README.md`, `DEVELOPMENT.md`
+
+### Rationale
+Travelers asked for discounted flights from a departure city without naming a destination. Google Flights Deals needs IATA codes, so the existing airport resolver and picker are reused.
+
+### Breaking Changes
+Default fare currency is now EUR. An existing `FLIGHT_DEFAULT_CURRENCY=USD` in `.env` still overrides the new default. Langfuse users must create `nextrip-deal-finder` and update `nextrip-supervisor` and `nextrip-responder`.
+
+### Next Steps
+- Paste the new Langfuse prompt text and start a new chat to test deals.
+- If `.env` still has `FLIGHT_DEFAULT_CURRENCY=USD`, change it to `EUR`.
+
 ## [2026-12-24 13:55] - FEATURE
 
 ### Changes

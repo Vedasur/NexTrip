@@ -176,6 +176,8 @@ def build_help_embed() -> discord.Embed:
             "and ranked by rating\n"
             "✈️ **Flights** — live Google Flights options plus price insights "
             "and price history\n"
+            "💸 **Deals** — top discounted flights from a departure city or "
+            "airport, priced in EUR (5 by default)\n"
             "📊 **Charts** — visualize flight prices and trends"
         ),
         inline=False,
@@ -196,6 +198,7 @@ def build_help_embed() -> discord.Embed:
             "• `When is the best time to visit Japan on a budget?`\n"
             "• `Find 4-star hotels in Lisbon under €120/night`\n"
             "• `Round-trip flights Paris → Tokyo, Oct 3–17, economy, max 1 stop`\n"
+            "• `Show me the best flight deals from Paris`\n"
             "• `Chart those flight prices over time`"
         ),
         inline=False,
