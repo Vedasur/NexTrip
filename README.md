@@ -119,12 +119,19 @@ To enable it locally, set `LANGFUSE_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGF
 
 ## Deployment
 
-Production runs at [nextrip.vedasur.com](https://nextrip.vedasur.com) on my personal k3s cluster, deployed with **ArgoCD** using GitOps:
+Production runs on my personal k3s cluster, deployed with **ArgoCD** using GitOps. Two ways to use it:
+
+- **Web app:** [nextrip.vedasur.com](https://nextrip.vedasur.com) (accounts are created by the admin)
+- **Discord:** [![Add NexTrip to Discord](https://img.shields.io/badge/Add%20to-Discord-5865F2?logo=discord&logoColor=white)](https://discord.com/oauth2/authorize?client_id=1582149876383486086&scope=bot%20applications.commands&permissions=309237730304)
+
+You need **Manage Server** on a Discord server to install the bot there. Then mention `@NexTrip` in a channel or DM it, and use `/help` for examples.
+
+How a release reaches the cluster:
 
 1. Pull requests and pushes to `main` run CI: secret scanning, lockfile check, tests, and Docker image smoke builds.
 2. Pushing a `vX.Y.Z` tag on `main` publishes `ghcr.io/vedasur/nextrip-backend` and `ghcr.io/vedasur/nextrip-discord-bot` to GHCR.
 3. The release workflow then pins that version in the GitOps repo [`Vedasur/apps-k3s-config`](https://github.com/Vedasur/apps-k3s-config) (`manifests/nextrip/overlays/prod`).
-4. ArgoCD auto-syncs that repo and rolls out the new version.
+4. ArgoCD auto-syncs that repo and rolls out the new version. The run's summary page lists the web app and Discord install links.
 
 ```bash
 git tag v1.2.3 && git push origin v1.2.3

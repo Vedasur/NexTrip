@@ -131,3 +131,12 @@ jobs:
           done
           echo "::error::https://nextrip.vedasur.com/health did not become ready"
           exit 1
+
+      - name: Deployment summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## NexTrip ${TAG} deployed to production
+
+          - Web app: https://nextrip.vedasur.com
+          - Discord bot: [Add NexTrip to your server](https://discord.com/oauth2/authorize?client_id=1582149876383486086&scope=bot%20applications.commands&permissions=309237730304)
+          EOF
