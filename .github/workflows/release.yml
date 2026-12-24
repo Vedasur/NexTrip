@@ -59,3 +59,75 @@ jobs:
       push: true
       release_tag: ${{ needs.resolve.outputs.tag }}
       checkout_ref: ${{ needs.resolve.outputs.ref }}
+
+  deploy:
+    name: Deploy to production
+    needs: [resolve, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    environment:
+      name: production
+      url: https://nextrip.vedasur.com
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      OVERLAY: manifests/nextrip/overlays/prod
+    steps:
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v7
+        with:
+          repository: Vedasur/apps-k3s-config
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+
+      - name: Pin image tags
+        run: |
+          set -euo pipefail
+          export VERSION="${TAG#v}"
+          yq -i '(.images[] | select(.name == "nextrip-backend" or .name == "nextrip-discord-bot") | .newTag) = strenv(VERSION)' "$OVERLAY/kustomization.yaml"
+          rendered="$(kubectl kustomize "$OVERLAY")"
+          for image in nextrip-backend nextrip-discord-bot; do
+            grep -F "ghcr.io/vedasur/${image}:${VERSION}" <<< "$rendered"
+          done
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- "$OVERLAY/kustomization.yaml"; then
+            echo "NexTrip tags already pinned to ${TAG}; skipping commit"
+            exit 0
+          fi
+          git add "$OVERLAY/kustomization.yaml"
+          git commit -m "chore(nextrip): deploy ${TAG}"
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then
+              echo "Pushed ${TAG} to Vedasur/apps-k3s-config"
+              exit 0
+            fi
+            echo "Push failed (attempt ${attempt}); rebasing onto origin/main"
+            git fetch origin main
+            git rebase origin/main
+            sleep $((attempt * 2))
+          done
+          echo "::error::Failed to push GitOps tag bump for ${TAG}"
+          exit 1
+
+      - name: Check the site
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if body="$(curl -fsS --max-time 15 https://nextrip.vedasur.com/health)"; then
+              echo "${body}"
+              exit 0
+            fi
+            echo "Attempt ${attempt}: site not ready"
+            sleep 10
+          done
+          echo "::error::https://nextrip.vedasur.com/health did not become ready"
+          exit 1

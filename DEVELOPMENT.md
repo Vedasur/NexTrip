@@ -1,5 +1,44 @@
 # DEVELOPMENT
 
+## [2026-12-25 00:30] - DOCS
+
+### Changes
+- Rewrote `README.md` as a high-level developer guide: what NexTrip is, tech stack, local setup (Docker Compose and uv), API summary, optional Discord bot, Langfuse tracing, and the ArgoCD GitOps deployment.
+- Removed low-level internals (full env var table, agent routing details, Open WebUI account recovery, deploy-key setup). These live in `.env.example`, the code, and the workflow files.
+
+### Files Modified
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+The README had grown into a detailed internal reference. Developers who want to run the app need a short, readable entry point.
+
+### Breaking Changes
+None
+
+## [2026-12-25 00:15] - FEATURE
+
+### Changes
+- Release workflow now deploys after GHCR publish: pins the semver image tag (no `v`) for `nextrip-backend` and `nextrip-discord-bot` in `Vedasur/apps-k3s-config`, pushes to `main`, and records a GitHub `production` deployment for `https://nextrip.vedasur.com`.
+- The deploy job checks out the GitOps repo with the `production` environment secret `GITOPS_DEPLOY_KEY`, verifies the Kustomize render, skips the commit when the tags are already pinned, and rebases/retries if `main` moved.
+- After the GitOps push, the job polls `https://nextrip.vedasur.com/health`. That public endpoint is Open WebUI, so a green check means the GitOps pin landed and the site responded, not that the new backend pods are ready.
+- Documented the one-time deploy-key / environment setup and rollback via `workflow_dispatch` of an older `v*.*.*` tag.
+
+### Files Modified
+- `.github/workflows/release.yml`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+Image publish alone left the GitHub Deployments page empty and required a manual tag bump in the GitOps repo. ArgoCD already auto-syncs `apps-k3s-config` `main`, so the release pipeline can pin the live tags and let the cluster roll out.
+
+### Breaking Changes
+`workflow_dispatch` of an existing tag now also deploys that version to production.
+
+### Next Steps
+- Add the write deploy key on `Vedasur/apps-k3s-config`, create the NexTrip `production` environment, and store `GITOPS_DEPLOY_KEY`.
+- Run Release manually for `v0.2.0` and confirm the first Deployments entry. The next new tag tests the GitOps push.
+
 ## [2026-12-24 23:20] - BUGFIX
 
 ### Changes
