@@ -60,21 +60,25 @@ jobs:
       release_tag: ${{ needs.resolve.outputs.tag }}
       checkout_ref: ${{ needs.resolve.outputs.ref }}
 
-  deploy:
-    name: Deploy to production
+  deploy-backend:
+    name: Deploy backend
     needs: [resolve, images]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     concurrency:
       group: production-deploy
       cancel-in-progress: false
     environment:
-      name: production
+      name: production-backend
       url: https://nextrip.vedasur.com
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       OVERLAY: manifests/nextrip/overlays/prod
+      IMAGE: nextrip-backend
+      COMPONENT: backend
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Checkout GitOps repo
         uses: actions/checkout@v7
@@ -84,15 +88,13 @@ jobs:
           fetch-depth: 0
           ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
 
-      - name: Pin image tags
+      - name: Pin backend image tag
         run: |
           set -euo pipefail
           export VERSION="${TAG#v}"
-          yq -i '(.images[] | select(.name == "nextrip-backend" or .name == "nextrip-discord-bot") | .newTag) = strenv(VERSION)' "$OVERLAY/kustomization.yaml"
+          yq -i '(.images[] | select(.name == strenv(IMAGE)) | .newTag) = strenv(VERSION)' "$OVERLAY/kustomization.yaml"
           rendered="$(kubectl kustomize "$OVERLAY")"
-          for image in nextrip-backend nextrip-discord-bot; do
-            grep -F "ghcr.io/vedasur/${image}:${VERSION}" <<< "$rendered"
-          done
+          grep -F "ghcr.io/vedasur/${IMAGE}:${VERSION}" <<< "$rendered"
 
       - name: Commit and push
         run: |
@@ -100,14 +102,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git diff --quiet -- "$OVERLAY/kustomization.yaml"; then
-            echo "NexTrip tags already pinned to ${TAG}; skipping commit"
+            echo "NexTrip backend already pinned to ${TAG}; skipping commit"
             exit 0
           fi
           git add "$OVERLAY/kustomization.yaml"
-          git commit -m "chore(nextrip): deploy ${TAG}"
+          git commit -m "chore(nextrip): deploy backend ${TAG}"
           for attempt in 1 2 3 4 5; do
             if git push origin HEAD:main; then
-              echo "Pushed ${TAG} to Vedasur/apps-k3s-config"
+              echo "Pushed backend ${TAG} to Vedasur/apps-k3s-config"
               exit 0
             fi
             echo "Push failed (attempt ${attempt}); rebasing onto origin/main"
@@ -115,7 +117,7 @@ jobs:
             git rebase origin/main
             sleep $((attempt * 2))
           done
-          echo "::error::Failed to push GitOps tag bump for ${TAG}"
+          echo "::error::Failed to push GitOps tag bump for backend ${TAG}"
           exit 1
 
       - name: Check the site
@@ -132,11 +134,139 @@ jobs:
           echo "::error::https://nextrip.vedasur.com/health did not become ready"
           exit 1
 
+      - name: Create backend GitHub Release
+        env:
+          RELEASE_LATEST: "true"
+          RELEASE_TITLE: NexTrip Backend
+          RELEASE_NOTES: |
+            Web app (Open WebUI): https://nextrip.vedasur.com
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${COMPONENT}-${TAG}"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; skipping"
+            exit 0
+          fi
+          SHA="$(gh api "repos/${GH_REPO}/commits/${TAG}" --jq .sha)"
+          PREV="$(gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | grep -E "^${COMPONENT}-v[0-9]+\\.[0-9]+\\.[0-9]+$" | head -n1 || true)"
+          ARGS=(
+            "$RELEASE_TAG"
+            --target "$SHA"
+            --title "${RELEASE_TITLE} ${TAG}"
+            --notes "$RELEASE_NOTES"
+            --generate-notes
+          )
+          if [ "$RELEASE_LATEST" = "true" ]; then
+            ARGS+=(--latest)
+          else
+            ARGS+=(--latest=false)
+          fi
+          if [ -n "$PREV" ]; then
+            ARGS+=(--notes-start-tag "$PREV")
+          fi
+          gh release create "${ARGS[@]}"
+
       - name: Deployment summary
         run: |
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ## NexTrip ${TAG} deployed to production
+          ## NexTrip backend ${TAG} deployed to production
 
           - Web app: https://nextrip.vedasur.com
+          - GitHub Release: backend-${TAG}
+          EOF
+
+  deploy-discord-bot:
+    name: Deploy Discord bot
+    needs: [resolve, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
+    environment:
+      name: production-discord-bot
+      url: https://discord.com/oauth2/authorize?client_id=1582149876383486086&scope=bot%20applications.commands&permissions=309237730304
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      OVERLAY: manifests/nextrip/overlays/prod
+      IMAGE: nextrip-discord-bot
+      COMPONENT: discord-bot
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout GitOps repo
+        uses: actions/checkout@v7
+        with:
+          repository: Vedasur/apps-k3s-config
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+
+      - name: Pin Discord bot image tag
+        run: |
+          set -euo pipefail
+          export VERSION="${TAG#v}"
+          yq -i '(.images[] | select(.name == strenv(IMAGE)) | .newTag) = strenv(VERSION)' "$OVERLAY/kustomization.yaml"
+          rendered="$(kubectl kustomize "$OVERLAY")"
+          grep -F "ghcr.io/vedasur/${IMAGE}:${VERSION}" <<< "$rendered"
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- "$OVERLAY/kustomization.yaml"; then
+            echo "NexTrip Discord bot already pinned to ${TAG}; skipping commit"
+            exit 0
+          fi
+          git add "$OVERLAY/kustomization.yaml"
+          git commit -m "chore(nextrip): deploy discord-bot ${TAG}"
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then
+              echo "Pushed discord-bot ${TAG} to Vedasur/apps-k3s-config"
+              exit 0
+            fi
+            echo "Push failed (attempt ${attempt}); rebasing onto origin/main"
+            git fetch origin main
+            git rebase origin/main
+            sleep $((attempt * 2))
+          done
+          echo "::error::Failed to push GitOps tag bump for discord-bot ${TAG}"
+          exit 1
+
+      - name: Create Discord bot GitHub Release
+        env:
+          RELEASE_TITLE: NexTrip Discord bot
+          RELEASE_NOTES: |
+            Add NexTrip to Discord: https://discord.com/oauth2/authorize?client_id=1582149876383486086&scope=bot%20applications.commands&permissions=309237730304
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="${COMPONENT}-${TAG}"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; skipping"
+            exit 0
+          fi
+          SHA="$(gh api "repos/${GH_REPO}/commits/${TAG}" --jq .sha)"
+          PREV="$(gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName' | grep -E "^${COMPONENT}-v[0-9]+\\.[0-9]+\\.[0-9]+$" | head -n1 || true)"
+          ARGS=(
+            "$RELEASE_TAG"
+            --target "$SHA"
+            --title "${RELEASE_TITLE} ${TAG}"
+            --notes "$RELEASE_NOTES"
+            --generate-notes
+            --latest=false
+          )
+          if [ -n "$PREV" ]; then
+            ARGS+=(--notes-start-tag "$PREV")
+          fi
+          gh release create "${ARGS[@]}"
+
+      - name: Deployment summary
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## NexTrip Discord bot ${TAG} deployed to production
+
           - Discord bot: [Add NexTrip to your server](https://discord.com/oauth2/authorize?client_id=1582149876383486086&scope=bot%20applications.commands&permissions=309237730304)
+          - GitHub Release: discord-bot-${TAG}
           EOF
