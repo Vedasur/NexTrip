@@ -1,5 +1,27 @@
 # DEVELOPMENT
 
+## [2026-12-25 01:05] - CONFIG
+
+### Changes
+- Split the release workflow's single `deploy` job into `deploy-backend` and `deploy-discord-bot`. Each job pins only its own image in the GitOps overlay and records its own GitHub Deployment.
+- Backend Deployment environment is `production-backend` with URL `https://nextrip.vedasur.com`. Discord bot Deployment environment is `production-discord-bot` with the Discord install URL.
+- Each deploy job creates a GitHub Release: `backend-vX.Y.Z` (marked latest) and `discord-bot-vX.Y.Z` (not latest). Notes include the component link plus generated changelog. A release that already exists is skipped, so a rollback dispatch does not duplicate it.
+- README Deployment section now describes the two Deployments and two Releases.
+
+### Files Modified
+- `.github/workflows/release.yml`
+- `README.md`
+- `DEVELOPMENT.md`
+
+### Rationale
+A single `production` environment could only show one URL, so the Discord bot had no Deployment or Release of its own. Splitting the jobs gives each component a Deployment link and a Releases-page entry while still shipping both from one `v*.*.*` tag.
+
+### Breaking Changes
+The GitHub environment `production` is no longer used. Create `production-backend` and `production-discord-bot`, allow `v*.*.*` tags and `main` on both, and copy `GITOPS_DEPLOY_KEY` into each. After the first successful split release, the old `production` environment can be deleted.
+
+### Next Steps
+- Create the two GitHub environments and add `GITOPS_DEPLOY_KEY` to each before the next release tag.
+
 ## [2026-12-25 00:30] - DOCS
 
 ### Changes
